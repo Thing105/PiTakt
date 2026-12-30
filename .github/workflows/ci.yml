@@ -52,7 +52,7 @@ jobs:
       - name: Install and start the native wheel offline
         working-directory: .
         run: |
-          python scripts/build_native_wheel.py --arch amd64 --binary /tmp/pitakt-linux-amd64
+          wheel=$(python scripts/build_native_wheel.py --arch amd64 --binary /tmp/pitakt-linux-amd64 --output "$RUNNER_TEMP/pitakt-wheel")
           python -m venv .native-build/wheel-test
-          .native-build/wheel-test/bin/python -m pip install --no-index --no-deps .native-build/*linux_x86_64.whl
+          .native-build/wheel-test/bin/python -m pip install --no-index --no-deps "$wheel"
           python scripts/smoke_native_install.py --command "$PWD/.native-build/wheel-test/bin/pitakt-native"
