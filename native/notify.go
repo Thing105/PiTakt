@@ -26,7 +26,7 @@ type job struct {
 	recovery bool
 }
 type notification struct {
-	c      settings
+	c      ntfySettings
 	token  string
 	mu     sync.Mutex
 	state  string
@@ -36,7 +36,7 @@ type notification struct {
 	ctx    context.Context
 }
 
-func openNotifier(ctx context.Context, c settings, token string) *notification {
+func openNotifier(ctx context.Context, c ntfySettings, token string) *notification {
 	n := &notification{c: c, token: token, state: "idle", jobs: make(chan job, 8), ctx: ctx}
 	n.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -92,13 +92,13 @@ func (n *notification) submit(j job) bool {
 	}
 }
 func (n *notification) post(message string) bool {
-	for attempt := 0; attempt <= n.c.Ntfy.Retries; attempt++ {
-		req, err := http.NewRequestWithContext(n.ctx, "POST", strings.TrimRight(n.c.Ntfy.Server, "/")+"/"+n.c.Ntfy.Topic, strings.NewReader(message))
+	for attempt := 0; attempt <= n.c.Retries; attempt++ {
+		req, err := http.NewRequestWithContext(n.ctx, "POST", strings.TrimRight(n.c.Server, "/")+"/"+n.c.Topic, strings.NewReader(message))
 		if err != nil {
 			return false
 		}
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-		req.Header.Set("Priority", string(rune('0'+n.c.Ntfy.Priority)))
+		req.Header.Set("Priority", string(rune('0'+n.c.Priority)))
 		if n.token != "" {
 			req.Header.Set("Authorization", "Bearer "+n.token)
 		}
@@ -118,7 +118,7 @@ func (n *notification) post(message string) bool {
 				return false
 			}
 		}
-		if attempt == n.c.Ntfy.Retries {
+		if attempt == n.c.Retries {
 			return false
 		}
 		timer := time.NewTimer(time.Second << attempt)

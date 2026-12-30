@@ -12,9 +12,11 @@ import (
 	"flag"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -45,7 +47,13 @@ type application struct {
 	nextLogin, nextPassword time.Time
 	history                 *history
 	historySlot             chan struct{}
-	notifier                *notification
+	serverCtx               context.Context
+	ntfy                    atomic.Pointer[ntfyRuntime]
+	nextTest                time.Time
+	updates                 atomic.Pointer[packageUpdates]
+	preferences             sync.Mutex
+	discovery               sync.Mutex
+	livePrefs               atomic.Pointer[dashboardSettings]
 }
 
 func jsonResponse(w http.ResponseWriter, code int, payload any) {
@@ -233,12 +241,18 @@ func (app *application) storeCredentials(next credentials) error {
 
 func (app *application) handler() http.Handler {
 	mux := http.NewServeMux()
-	for pattern, name := range map[string]string{"GET /{$}": "index.html", "GET /assets/app.css": "app.css", "GET /assets/app.js": "app.js"} {
+	for pattern, name := range map[string]string{"GET /{$}": "index.html", "GET /monitor": "index.html", "GET /history": "index.html", "GET /processes": "index.html", "GET /settings": "index.html", "GET /alerts": "index.html", "GET /assets/app.css": "app.css", "GET /assets/app.js": "app.js", "GET /assets/pitakt-icon.png": "pitakt-icon.png"} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, filepath.Join(app.assets, name))
 		})
 	}
 	mux.HandleFunc("POST /api/login", app.login)
+	mux.HandleFunc("GET /api/settings", app.dashboardSettings)
+	mux.HandleFunc("POST /api/settings", app.dashboardSettings)
+	mux.HandleFunc("GET /api/processes", app.processPage)
+	mux.HandleFunc("GET /api/services/available", app.availableServices)
+	mux.HandleFunc("GET /api/services/process", app.serviceForProcess)
+	mux.HandleFunc("POST /api/services/watch", app.watchService)
 	mux.HandleFunc("POST /api/password", app.changePassword)
 	mux.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := input(w, r); !ok {
@@ -263,10 +277,27 @@ func (app *application) handler() http.Handler {
 			return
 		}
 		state := "disabled"
-		if app.notifier != nil {
-			state = app.notifier.status()
+		publisher := app.ntfy.Load()
+		if publisher != nil && publisher.notifier != nil {
+			state = publisher.notifier.status()
 		}
-		jsonResponse(w, 200, object{"interval": app.c.Interval, "data": current.body, "ntfy_test": state})
+		interval := app.c.Interval
+		automatic, configuredRules := app.c.Ntfy.Automatic, app.c.Rules
+		if preferences := app.livePrefs.Load(); preferences != nil {
+			interval = preferences.Interval
+			automatic, configuredRules = preferences.Automatic, preferences.Rules
+		}
+		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "package_updates": app.updates.Load()}
+		if state != "disabled" && automatic {
+			limits := make(map[string]int, len(configuredRules))
+			for key, rule := range configuredRules {
+				if rule.Enabled {
+					limits[key] = rule.Threshold
+				}
+			}
+			payload["alert_thresholds"] = limits
+		}
+		jsonResponse(w, 200, payload)
 	})
 	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
 		if !app.authorize(w, r) {
@@ -294,29 +325,18 @@ func (app *application) handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		payload, err := app.history.query(ctx, window)
+		if err == nil && r.URL.Query().Get("cores") == "1" && app.history.cores {
+			payload["cores"], err = app.history.queryCores(ctx, window)
+		}
 		if err != nil {
 			reject(w, 503)
 			return
 		}
 		jsonResponse(w, 200, payload)
 	})
-	mux.HandleFunc("POST /api/ntfy/test", func(w http.ResponseWriter, r *http.Request) {
-		if !app.authorize(w, r) {
-			return
-		}
-		if _, ok := input(w, r); !ok {
-			return
-		}
-		if app.notifier == nil {
-			reject(w, 404)
-			return
-		}
-		if !app.notifier.submitTest() {
-			reject(w, 429)
-			return
-		}
-		jsonResponse(w, 202, object{"status": "pending"})
-	})
+	mux.HandleFunc("GET /api/ntfy/settings", app.ntfySettings)
+	mux.HandleFunc("POST /api/ntfy/settings", app.ntfySettings)
+	mux.HandleFunc("POST /api/ntfy/test", app.testNotification)
 	slots := make(chan struct{}, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
@@ -381,8 +401,34 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	app := &application{c: c, auth: auth, dir: *dir, assets: *assets,
+	app := &application{c: c, auth: auth, dir: *dir, assets: *assets, serverCtx: ctx,
 		sessions: make(map[string]session), historySlot: make(chan struct{}, 1)}
+	handler := app.handler()
+	port := strconv.Itoa(c.Port)
+	newServer := func(handler http.Handler) *http.Server {
+		return &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 6 * time.Second,
+			WriteTimeout: 6 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+	}
+	server := newServer(handler)
+	listener, err := net.Listen("tcp", net.JoinHostPort(c.Host, port))
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	var lanServer *http.Server
+	var lanListener net.Listener
+	if c.LANHost != "" {
+		subnet, err := lanPrefix(netip.MustParseAddr(c.LANHost))
+		if err != nil {
+			return err
+		}
+		lanListener, err = net.Listen("tcp4", net.JoinHostPort(c.LANHost, port))
+		if err != nil {
+			return err
+		}
+		defer lanListener.Close()
+		lanServer = newServer(lanHandler(c.LANHost, c.LANName, port, subnet, handler))
+	}
 	if c.History.Enabled {
 		app.history, err = openHistory(c, *dir)
 		if err != nil {
@@ -390,9 +436,12 @@ func run() error {
 		}
 		defer app.history.db.Close()
 	}
-	if c.Ntfy.Enabled {
-		app.notifier = openNotifier(ctx, c, auth.Token)
+	profile, err := loadNtfyProfile(*dir, c, auth.Token)
+	if err != nil {
+		return err
 	}
+	app.activateNtfy(profile)
+	go app.checkUpdates(ctx)
 	sampler := newSampler()
 	rules := rules{state: make(map[string]*ruleState)}
 	done := make(chan struct{})
@@ -401,14 +450,34 @@ func run() error {
 		defer sampler.serviceReader.close()
 		ticker := time.NewTicker(time.Duration(c.Interval) * time.Second)
 		defer ticker.Stop()
+		active := c
+		var applied *dashboardSettings
+		var publisher *ntfyRuntime
 		for {
-			current := sampler.sample(c)
+			if preferences := app.livePrefs.Load(); preferences != nil && applied != preferences {
+				if active.Interval != preferences.Interval {
+					active.Interval = preferences.Interval
+					ticker.Reset(time.Duration(active.Interval) * time.Second)
+				}
+				active.Services = preferences.Services
+				active.Modules.Services = c.Modules.Services || len(active.Services) > 0
+				if active.Ntfy.Automatic != preferences.Automatic || !maps.Equal(active.Rules, preferences.Rules) {
+					clear(rules.state)
+				}
+				active.Ntfy.Automatic, active.Ntfy.Recovery, active.Rules = preferences.Automatic, preferences.Recovery, preferences.Rules
+				applied = preferences
+			}
+			current := sampler.sample(active)
 			app.current.Store(&current)
 			if app.history != nil {
 				app.history.sample(current)
 			}
-			if app.notifier != nil && c.Ntfy.Automatic {
-				rules.apply(c, app.notifier, current)
+			if next := app.ntfy.Load(); next != publisher {
+				clear(rules.state)
+				publisher = next
+			}
+			if publisher != nil && publisher.notifier != nil && active.Ntfy.Automatic {
+				rules.apply(active, publisher.notifier, current)
 			}
 			select {
 			case <-ctx.Done():
@@ -422,17 +491,22 @@ func run() error {
 			}
 		}
 	}()
-	server := &http.Server{Addr: net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), Handler: app.handler(),
-		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 6 * time.Second,
-		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
-	go func() {
-		<-ctx.Done()
-		shutdown, stop := context.WithTimeout(context.Background(), 3*time.Second)
-		defer stop()
-		_ = server.Shutdown(shutdown)
-	}()
-	err = server.ListenAndServe()
+	serveErr := make(chan error, 2)
+	go func() { serveErr <- server.Serve(listener) }()
+	if lanServer != nil {
+		go func() { serveErr <- lanServer.Serve(lanListener) }()
+	}
+	select {
+	case err = <-serveErr:
+	case <-ctx.Done():
+	}
 	cancel()
+	shutdown, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	_ = server.Shutdown(shutdown)
+	if lanServer != nil {
+		_ = lanServer.Shutdown(shutdown)
+	}
 	<-done
 	if os.Getenv("PITAKT_RESOURCE_DIAGNOSTICS") == "1" {
 		var helpers syscall.Rusage

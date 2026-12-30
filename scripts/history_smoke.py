@@ -152,6 +152,13 @@ def seed_capacity(root, config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=65)
+    parser.add_argument("--sample-interval", type=int, default=5)
+    parser.add_argument("--record-interval", type=int, default=10)
+    parser.add_argument(
+        "--dashboard-load",
+        action="store_true",
+        help="Poll live data at the sample rate plus archived cores and a process page.",
+    )
     parser.add_argument(
         "--repeat-ntfy",
         action="store_true",
@@ -214,10 +221,13 @@ def main():
         password = secrets.token_urlsafe(24)
         cfg = Config.create(root, "smoke-test", password)
         cfg.data["port"] = port
+        cfg.data["interval"] = args.sample_interval
         if args.all_modules:
             cfg.data["modules"]["threads"] = True
             cfg.data["services"] = ["systemd-journald.service"]
-        cfg.data["history"].update(enabled=not args.live_only, interval=10)
+        cfg.data["history"].update(
+            enabled=not args.live_only, interval=args.record_interval
+        )
         if args.near_capacity:
             cfg.data["history"].update(days=30, fields=list(FIELDS))
         if args.ntfy:
@@ -326,6 +336,7 @@ def main():
                 send_test()
                 test_count += 1
             next_poll = start
+            next_archive = start
             peak_rss = peak_swap = 0
             long_points = 0
             while time.monotonic() - start < args.seconds:
@@ -338,13 +349,20 @@ def main():
                     if args.all_modules:
                         assert live["top"]["threads"]
                         assert live["services"]["systemd-journald.service"] == "active"
-                    history = get("history?range=1h")
+                    next_poll += args.sample_interval if args.dashboard_load else 5
+                if time.monotonic() >= next_archive:
+                    suffix = "&cores=1" if args.dashboard_load else ""
+                    history = get("history?range=1h" + suffix)
                     assert history["enabled"] == (not args.live_only)
+                    if args.dashboard_load:
+                        assert get("processes?page=1&sort=cpu")["rows"]
                     if args.seed_days or args.near_capacity:
                         window = "30d" if args.near_capacity else "7d"
-                        long_points = len(get("history?range=" + window)["rows"])
+                        long_points = len(
+                            get("history?range=" + window + suffix)["rows"]
+                        )
                         assert 0 < long_points <= MAX_POINTS
-                    next_poll += 5
+                    next_archive += 5
                 rss, swap = proc_memory(child.pid)
                 peak_rss = max(peak_rss, rss)
                 peak_swap = max(peak_swap, swap)

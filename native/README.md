@@ -2,7 +2,7 @@
 
 This is a parallel backend for evaluating the Raspberry Pi memory budget.
 It serves the existing files under `pitakt/static/` and uses the same
-dashboard API paths. It binds to loopback. Keep the existing deployment and
+dashboard API paths. It binds to loopback by default. Keep the existing deployment and
 its data directory separate during evaluation.
 
 ## Install a local preview wheel
@@ -30,6 +30,50 @@ if you run `init` again. History and ntfy are off after setup.
 
 These are local preview wheels. Publication and the release soak test are
 still pending.
+
+## Access from the local network
+
+To access the dashboard over HTTP from the same private IPv4 subnet, add
+these top-level settings to `config.toml` and restart PiTakt:
+
+```toml
+lan_host = "192.168.1.20"
+lan_name = "mypi.local"
+```
+
+Set `lan_host` to an address assigned to the Pi. A DHCP reservation keeps
+this address stable. The optional `lan_name` must match the name published by
+the system's mDNS service. The address and configured name use the same port
+as the loopback listener. The LAN listener accepts requests from its own
+subnet and requires sign-in for metrics and settings. HTTP sends credentials
+and session cookies without transport encryption. Use the existing HTTPS
+reverse proxy option for encrypted access.
+
+## Dashboard controls
+
+The Monitor page offers one shared time range for the charts opened in metric
+cards. Live cards use a bounded browser-side series. Recorded cards and the
+History page reload automatically while visible. The five default metrics and
+per-core CPU readings can be selected independently for recording. The server
+can sample once a second. SQLite recording has a five-second minimum and uses
+batched writes. Core history starts when the feature is first used.
+
+Processes has a filterable, sortable list of up to 4,096 sampled process names
+and IDs. The Monitor page contains a separate Top 5 or Top 10 view. Settings can
+track up to 16 systemd services, for example `AdGuardHome.service`. Sampling
+and service changes apply immediately. Restart the backend for changes to
+recording and retention.
+
+The Alerts page configures the delivery server, topic, access token, priority,
+retries and alert rules. Changes apply while PiTakt is running. Web connection
+settings are saved in the private `ntfy-settings.json` file and take precedence
+over the original ntfy connection in `config.toml` and `credentials.toml`.
+The dashboard only reports whether a token is saved.
+
+System details checks the local APT package indexes at startup and once per
+hour. It counts installed, non-held packages with a newer version in the cache.
+APT preferences, package dependencies and phased rollout can affect which of
+these packages APT would upgrade. PiTakt uses the local indexes as they exist.
 
 ## Build and test
 

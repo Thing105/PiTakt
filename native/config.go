@@ -20,6 +20,8 @@ import (
 
 type settings struct {
 	Host           string
+	LANHost        string `toml:"lan_host"`
+	LANName        string `toml:"lan_name"`
 	Port           int
 	Secure         bool `toml:"secure_cookie"`
 	Mount          string
@@ -29,16 +31,18 @@ type settings struct {
 	Services       []string
 	Modules        struct{ Processes, Threads, Services, Network, Firmware bool }
 	History        struct {
-		Enabled        bool
+		Enabled, Cores bool
 		Interval, Days int
 		Fields         []string
 	}
-	Ntfy struct {
-		Enabled, Automatic, Recovery bool
-		Server, Topic                string
-		Priority, Retries            int
-	}
+	Ntfy  ntfySettings
 	Rules map[string]rule
+}
+
+type ntfySettings struct {
+	Enabled, Automatic, Recovery bool
+	Server, Topic                string
+	Priority, Retries            int
 }
 
 type rule struct {
@@ -77,14 +81,21 @@ func loadSettings(dir string) (settings, credentials, error) {
 	c.Host, c.Port, c.Mount, c.Interval, c.SessionMinutes, c.Top = "127.0.0.1", 8765, "/", 5, 60, 5
 	c.Modules.Processes, c.Modules.Network, c.Modules.Services, c.Modules.Firmware = true, true, true, true
 	c.History.Interval, c.History.Days, c.History.Fields = 60, 7, fields[:5]
+	c.History.Cores = true
 	c.Ntfy.Server, c.Ntfy.Priority, c.Ntfy.Retries, c.Ntfy.Recovery = "https://ntfy.sh", 3, 2, true
 	c.Rules = map[string]rule{}
 	if decode(filepath.Join(dir, "config.toml"), &c) != nil ||
 		decode(filepath.Join(dir, "credentials.toml"), &auth) != nil {
 		return c, auth, errors.New("cannot read settings or credentials")
 	}
+	if err := loadDashboardSettings(dir, &c); err != nil {
+		return c, auth, err
+	}
 	if ip := net.ParseIP(c.Host); ip == nil || !ip.IsLoopback() {
-		return c, auth, errors.New("the prototype requires a loopback listener")
+		return c, auth, errors.New("host must be a loopback address")
+	}
+	if err := validateLAN(c); err != nil {
+		return c, auth, err
 	}
 	if c.Port < 1 || c.Port > 65535 || c.Interval < 1 || c.Interval > 300 ||
 		c.SessionMinutes < 1 || c.SessionMinutes > 1440 || c.Top < 1 || c.Top > 50 ||
@@ -98,8 +109,8 @@ func loadSettings(dir string) (settings, credentials, error) {
 	}
 	if c.History.Enabled {
 		seen := map[string]bool{}
-		if c.History.Interval < max(c.Interval, 10) || c.History.Interval > 86400 ||
-			c.History.Days < 1 || c.History.Days > 365 || len(c.History.Fields) == 0 ||
+		if c.History.Interval < max(c.Interval, 5) || c.History.Interval > 86400 ||
+			c.History.Days < 1 || c.History.Days > 365 || len(c.History.Fields) == 0 && !c.History.Cores ||
 			len(c.History.Fields) > len(fields) {
 			return c, auth, errors.New("invalid history settings")
 		}
@@ -111,15 +122,8 @@ func loadSettings(dir string) (settings, credentials, error) {
 		}
 	}
 	if c.Ntfy.Enabled {
-		u, err := url.Parse(c.Ntfy.Server)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
-			!topicPattern.MatchString(c.Ntfy.Topic) || !tokenPattern.MatchString(auth.Token) ||
-			c.Ntfy.Priority < 1 || c.Ntfy.Priority > 5 || c.Ntfy.Retries < 0 || c.Ntfy.Retries > 3 {
-			return c, auth, errors.New("invalid ntfy settings")
-		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && auth.Token == "" &&
-			(u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
-			return c, auth, errors.New("ntfy requires HTTPS outside unauthenticated loopback tests")
+		if err := c.Ntfy.validate(auth.Token); err != nil {
+			return c, auth, err
 		}
 	}
 	salt, sum := splitHash(auth.Hash)
@@ -127,6 +131,20 @@ func loadSettings(dir string) (settings, credentials, error) {
 		return c, auth, errors.New("invalid account configuration")
 	}
 	return c, auth, nil
+}
+
+func (n ntfySettings) validate(token string) error {
+	u, err := url.Parse(n.Server)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(n.Enabled || n.Topic != "") && !topicPattern.MatchString(n.Topic) ||
+		!tokenPattern.MatchString(token) || n.Priority < 1 || n.Priority > 5 || n.Retries < 0 || n.Retries > 3 {
+		return errors.New("invalid ntfy settings")
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && token == "" &&
+		(u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
+		return errors.New("ntfy requires HTTPS outside unauthenticated loopback tests")
+	}
+	return nil
 }
 
 func splitHash(encoded string) (salt, digest []byte) {

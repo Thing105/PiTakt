@@ -15,8 +15,14 @@ STATIC = Path(__file__).with_name("static")
 COOKIE = "pitakt_session"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/monitor": ("index.html", "text/html; charset=utf-8"),
+    "/history": ("index.html", "text/html; charset=utf-8"),
+    "/processes": ("index.html", "text/html; charset=utf-8"),
+    "/settings": ("index.html", "text/html; charset=utf-8"),
+    "/alerts": ("index.html", "text/html; charset=utf-8"),
     "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/assets/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/assets/pitakt-icon.png": ("pitakt-icon.png", "image/png"),
 }
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),

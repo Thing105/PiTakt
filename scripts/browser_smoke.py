@@ -2,7 +2,9 @@
 
 import argparse
 import os
+import re
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -38,6 +40,11 @@ def main():
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--ntfy", action="store_true")
     parser.add_argument(
+        "--screenshots",
+        type=Path,
+        help="Optional directory for desktop and mobile previews.",
+    )
+    parser.add_argument(
         "--native-bin", type=Path, help="Run the compiled backend instead of Python."
     )
     parser.add_argument(
@@ -53,6 +60,8 @@ def main():
         port = sock.getsockname()[1]
         sock.close()
         cfg = Config.create(Path(tmp), "operator", "example-smoke-password")
+        cfg.data["interval"] = 1
+        cfg.data["top"] = 10
         if args.ntfy:
             notify_port, delivered = stack.enter_context(local_ntfy())
             cfg.data["ntfy"].update(
@@ -70,6 +79,15 @@ def main():
                 }
                 recorder.sample(data, 360 - offset)
             assert recorder.flush(now)
+            if args.native_bin:
+                with sqlite3.connect(Path(tmp) / "history.sqlite") as db:
+                    db.execute(
+                        "CREATE TABLE core_samples (ts INTEGER PRIMARY KEY, readings BLOB NOT NULL)"
+                    )
+                    db.execute(
+                        "INSERT INTO core_samples VALUES (?, ?)",
+                        (now - 300, b"[6, 14, 33, 95]"),
+                    )
         save(cfg.file, dict(cfg.data, port=port))
         url = f"http://127.0.0.1:{port}/"
         command = ["pitakt", "--data-dir", tmp, "serve"]
@@ -93,6 +111,13 @@ def main():
                 page = browser.new_page(
                     viewport={"width": 1280, "height": 900}, color_scheme="light"
                 )
+                page.add_init_script("""
+                    const fillText = CanvasRenderingContext2D.prototype.fillText;
+                    CanvasRenderingContext2D.prototype.fillText = function(text,x,y,...rest) {
+                      if (x === 0 && y === 15) this.canvas.dataset.testAxisMax = text;
+                      return fillText.call(this,text,x,y,...rest);
+                    };
+                """)
                 errors = []
                 remote = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -121,17 +146,52 @@ def main():
                     page.get_by_role("heading", name="System overview")
                 ).to_be_visible()
                 expect(page.locator("#status")).to_contain_text("Updated")
+                expect(page).to_have_title(re.compile(r"^PiTakt - Monitor - .+"))
+                expect(page.locator("#details .icon.package")).to_be_visible()
+                assert page.request.get(url + "assets/pitakt-icon.png").ok
+                expect(page.locator("link[rel=icon]")).to_have_attribute(
+                    "href", "/assets/pitakt-icon.png"
+                )
+                assert (
+                    page.locator(".brand-mark").evaluate("(img) => img.naturalWidth")
+                    == 128
+                )
+                expect(page.locator("#services-panel")).to_be_hidden()
+                expect(
+                    page.locator("#core-panel .core-meter").first.locator("span")
+                ).to_have_count(12)
+                assert (
+                    len(
+                        set(
+                            page.locator("#cards .metric").evaluate_all(
+                                "(cards) => cards.map(c => c.getBoundingClientRect().height)"
+                            )
+                        )
+                    )
+                    == 1
+                )
                 if args.ntfy:
+                    page.get_by_role("link", name="Alerts", exact=True).click()
+                    if args.native_bin:
+                        expect(page.get_by_label("Topic")).to_have_value("test")
+                        page.get_by_label("Default priority").select_option("4")
+                        page.get_by_role("button", name="Save connection").click()
+                        expect(page.locator("#ntfy-config-status")).to_contain_text(
+                            "ntfy connection saved."
+                        )
                     page.get_by_role("button", name="Send test notification").click()
                     assert delivered.wait(5)
                     expect(page.locator("#ntfy-status")).to_contain_text(
                         "Test notification sent.", timeout=12_000
                     )
-                else:
-                    expect(page.locator("#ntfy-panel")).to_be_hidden()
+                    page.get_by_role("link", name="Monitor", exact=True).click()
+                expect(
+                    page.get_by_role("heading", name="Top processes")
+                ).to_be_visible()
                 expect(page.locator("#tasks tr")).to_have_count(5)
                 page.select_option("#ranking", "ram")
-                expect(page.locator("#tasks tr")).to_have_count(5)
+                page.select_option("#top-count", "10")
+                expect(page.locator("#tasks tr")).to_have_count(10)
                 if not args.quick:
                     print("Visible dashboard:", measure(process.pid), flush=True)
                 assert not any(
@@ -140,13 +200,158 @@ def main():
                         "performance.getEntriesByType('resource').map(e => e.name)"
                     )
                 )
-                page.locator("#history summary").click()
+                page.locator(".metric[data-metric=cpu] button").click()
+                page.locator(".metric[data-metric=ram] button").click()
+                page.locator("#core-panel button").click()
+                expect(
+                    page.get_by_role("img", name="CPU chart", exact=True)
+                ).to_be_visible(timeout=5000)
+                expect(
+                    page.get_by_role("img", name="Memory chart", exact=True)
+                ).to_be_visible()
+                core_cards = page.locator("#card-chart-cores .core-chart")
+                expect(core_cards).to_have_count(
+                    page.locator("#core-panel .core").count()
+                )
+                core = page.get_by_role("img", name="Core 0 chart", exact=True)
+                expect(core).to_be_visible(timeout=5000)
+                core.press("ArrowRight")
+                expect(core_cards.first.locator(".chart-readout")).to_contain_text(
+                    "Core 0 ·"
+                )
+                assert page.locator("#core-panel").evaluate(
+                    "(element) => element.clientWidth > element.parentElement.clientWidth * 0.95"
+                )
+                cpu = page.get_by_role("img", name="CPU chart", exact=True)
+                cpu.focus()
+                cpu.press("ArrowRight")
+                expect(page.locator("#card-chart-cpu .chart-readout")).to_contain_text(
+                    "CPU ·"
+                )
+                if args.screenshots:
+                    args.screenshots.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(
+                        path=args.screenshots / "dashboard-desktop.png", full_page=True
+                    )
+                if args.native_bin:
+                    page.route(
+                        "**/api/services/available",
+                        lambda route: route.fulfill(json={"units": ["smoke.service"]}),
+                    )
+                    page.route(
+                        "**/api/services/process?*",
+                        lambda route: route.fulfill(
+                            json={"unit": "process-smoke.service"}
+                        ),
+                    )
+                    page.get_by_role("link", name="All processes", exact=True).click()
+                    expect(page.locator("#process-total")).to_contain_text("processes")
+                    assert 0 < page.locator("#process-list tr").count() <= 25
+                    page.locator("#service-choice").select_option("smoke.service")
+                    page.locator("#service-watch").click()
+                    expect(page.locator("#watch-status")).to_contain_text(
+                        "Watching smoke.service"
+                    )
+                    page.locator("#process-list .watch-process").first.click()
+                    expect(page.locator("#watch-status")).to_contain_text(
+                        "Watching process-smoke.service"
+                    )
+                    page.get_by_label("Find a process").fill("no-such-process-nonce")
+                    expect(page.locator("#process-total")).to_contain_text(
+                        "0 processes"
+                    )
+                    page.get_by_role("link", name="Settings", exact=True).click()
+                    expect(page.get_by_label("Live sample interval")).to_have_value("1")
+                    services = page.get_by_label("Watched systemd services")
+                    expect(services).to_have_value(
+                        "smoke.service\nprocess-smoke.service"
+                    )
+                    services.fill("")
+                    page.get_by_role("button", name="Save settings").click()
+                    expect(page.locator("#settings-status")).to_contain_text(
+                        "Settings saved"
+                    )
+                    page.get_by_role("link", name="Alerts", exact=True).click()
+                    expect(
+                        page.get_by_role("heading", name="Alert rules")
+                    ).to_be_visible()
+                    expect(page.locator("#alert-rules .rule")).to_have_count(8)
+                    cpu_threshold = page.locator('[name="cpu-Threshold"]')
+                    memory_threshold = page.locator('[name="ram-Threshold"]')
+                    expect(
+                        cpu_threshold.locator("..").locator(".rule-unit")
+                    ).to_have_text("%")
+                    expect(
+                        page.locator('[name="temperature-Threshold"]')
+                        .locator("..")
+                        .locator(".rule-unit")
+                    ).to_have_text("°C")
+                    cpu_threshold.fill("81")
+                    memory_threshold.fill("83")
+                    page.get_by_role(
+                        "button", name="Reset CPU to default", exact=True
+                    ).click()
+                    expect(cpu_threshold).to_have_value("90")
+                    expect(memory_threshold).to_have_value("83")
+                    page.get_by_role("button", name="Save rules").click()
+                    expect(page.locator("#alerts-status")).to_have_text(
+                        "Alert rules saved."
+                    )
+                core_fixture_route = "**/api/history?range=1h&cores=1"
+                if args.history and args.native_bin:
+
+                    def core_fixture(route):
+                        response = route.fetch()
+                        data = response.json()
+                        data["cores"] = [
+                            row for row in data["cores"] if row[0] == now - 300
+                        ]
+                        route.fulfill(response=response, json=data)
+
+                    page.route(core_fixture_route, core_fixture)
+                page.get_by_role("link", name="History", exact=True).click()
                 if args.history:
                     expect(
                         page.get_by_role("img", name="CPU history over 1 hour")
                     ).to_be_visible()
-                    expect(page.locator("#history-status")).to_contain_text("Min 20.0%")
-                    page.get_by_label("Metric").select_option("ram")
+                    cpu_history = page.locator(".history-card[data-metric=cpu]")
+                    expect(cpu_history).to_contain_text("Min 20.0%")
+                    expect(cpu_history.locator("canvas")).to_have_attribute(
+                        "data-test-axis-max", "80.0%"
+                    )
+                    if args.native_bin:
+                        recorded_cores = page.locator(
+                            ".history-card[data-metric=cores] .core-chart"
+                        )
+                        expect(recorded_cores).to_have_count(4)
+                        expect(
+                            recorded_cores.first.locator("canvas")
+                        ).to_have_attribute("data-test-axis-max", "8.0%")
+                        expect(recorded_cores.last.locator("canvas")).to_have_attribute(
+                            "data-test-axis-max", "100.0%"
+                        )
+                        page.unroute(core_fixture_route)
+                    cpu_history.locator("canvas").press("ArrowRight")
+                    expect(cpu_history.locator(".chart-readout")).to_contain_text(
+                        "CPU ·"
+                    )
+                    point = cpu_history.locator("canvas").evaluate("""
+                        canvas => {
+                          const ctx = canvas.getContext('2d');
+                          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                          for (let i = 0; i < pixels.length; i += 4) {
+                            if (pixels[i] === 24 && pixels[i+1] === 91 && pixels[i+2] === 177) {
+                              return {x: (i/4 % canvas.width) * canvas.clientWidth / canvas.width,
+                                      y: Math.floor(i/4 / canvas.width) * canvas.clientHeight / canvas.height};
+                            }
+                          }
+                        }
+                    """)
+                    assert point
+                    cpu_history.locator("canvas").press("Escape")
+                    expect(cpu_history.locator(".chart-readout")).to_be_hidden()
+                    cpu_history.locator("canvas").hover(position=point)
+                    expect(cpu_history.locator(".chart-readout")).to_be_visible()
                     expect(
                         page.get_by_role("img", name="Memory history over 1 hour")
                     ).to_be_visible()
@@ -159,21 +364,13 @@ def main():
                         expect(
                             page.get_by_role("img", name=f"Memory history over {label}")
                         ).to_be_visible()
-                    page.route(
-                        "**/api/history?*", lambda route: route.fulfill(status=503)
-                    )
-                    page.get_by_role("button", name="Refresh").click()
-                    expect(page.locator("#history-status")).to_contain_text(
-                        "temporarily unavailable"
-                    )
-                    expect(page.locator("#history-chart")).to_be_hidden()
-                    page.unroute("**/api/history?*")
-                    page.get_by_role("button", name="Refresh").click()
-                    expect(
-                        page.get_by_role("img", name="Memory history over 30 days")
-                    ).to_be_visible()
-                    assert page.locator("#history-chart").evaluate(
-                        "(canvas) => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)"
+                    with page.expect_response(
+                        lambda response: "/api/history" in response.url and response.ok,
+                        timeout=11_000,
+                    ):
+                        pass
+                    assert cpu_history.locator("canvas").evaluate(
+                        "(c) => c.getContext('2d').getImageData(0,0,c.width,c.height)"
                         ".data.some((value, i) => i % 4 === 3 && value > 0)"
                     )
                     page.route(
@@ -190,10 +387,8 @@ def main():
                         ),
                     )
                     page.get_by_role("button", name="Refresh").click()
-                    expect(page.locator("#history-status")).to_contain_text(
-                        "No recorded values"
-                    )
-                    expect(page.locator("#history-chart")).to_be_hidden()
+                    expect(cpu_history).to_contain_text("No recorded values")
+                    expect(cpu_history.locator("canvas")).to_be_hidden()
                     page.unroute("**/api/history?*")
                     page.get_by_role("button", name="Refresh").click()
                     expect(
@@ -201,19 +396,41 @@ def main():
                     ).to_be_visible()
                 else:
                     expect(page.locator("#history-status")).to_contain_text(
-                        "History recording is off"
+                        "SQLite recording is off"
                     )
                     expect(page.locator("#history-controls")).to_be_hidden()
                 page.set_viewport_size({"width": 360, "height": 800})
+                overflow_check = """
+                    () => [...document.querySelectorAll('body *')].filter(e => {
+                      const r = e.getBoundingClientRect();
+                      return r.width && r.right > innerWidth + 1;
+                    }).map(e => [e.id || e.className || e.tagName, e.getBoundingClientRect().right])
+                """
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
-                )
+                ), page.evaluate(overflow_check)
                 page.get_by_role("button", name="Dark mode").click()
                 expect(page.locator("html")).to_have_attribute("data-theme", "dark")
                 if args.history:
                     expect(
                         page.get_by_role("img", name="Memory history over 30 days")
                     ).to_be_visible()
+                page.get_by_role("button", name="Open navigation").click()
+                page.get_by_role("link", name="Monitor", exact=True).click()
+                expect(page.locator("#module")).to_have_text("Monitor")
+                if core_cards.count() > 1:
+                    boxes = [core_cards.nth(i).bounding_box() for i in range(2)]
+                    assert (
+                        boxes[0]["x"] < boxes[1]["x"] and boxes[0]["y"] == boxes[1]["y"]
+                    )
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                ), page.evaluate(overflow_check)
+                if args.screenshots:
+                    page.screenshot(
+                        path=args.screenshots / "dashboard-mobile-dark.png",
+                        full_page=True,
+                    )
                 page.get_by_role("button", name="Sign out").click()
                 expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
                 assert not errors, errors

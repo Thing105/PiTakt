@@ -185,6 +185,17 @@ the prototype. The main process RSS numbers exclude the short firmware
 helper. The helper measurement comes from a separate run. See
 [prototype build and test commands](../native/README.md).
 
+### Dashboard preview with one-second live sampling
+
+A 70-second ARM64 check kept the normal service untouched and used a
+temporary instance. It polled live metrics every second and refreshed archived
+chart data and the process list every five seconds. The test enabled threads,
+one systemd service, per-core SQLite history at five seconds, a near-capacity
+history database, automatic alarms and two verified local HTTPS test
+notifications. The Go process reached **15.88 MiB peak RSS and 0 KiB observed
+process swap**. This was an acceptance smoke test. The first-release soak
+test remains pending.
+
 ### Installed wheel smoke checks
 
 The local preview wheels were installed offline into fresh virtual

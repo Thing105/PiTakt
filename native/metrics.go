@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,20 +16,23 @@ import (
 
 type object = map[string]any
 type reading struct {
-	body   object
-	values map[string]*float64
-	now    time.Time
+	body        object
+	values      map[string]*float64
+	now         time.Time
+	processList []taskRow
+	cores       []*float64
 }
 type taskID struct {
 	pid, tid int
 	started  uint64
 }
 type taskRow struct {
-	PID  int      `json:"pid"`
-	TID  int      `json:"tid,omitempty"`
-	Name string   `json:"name"`
-	CPU  *float64 `json:"cpu"`
-	RSS  int64    `json:"rss"`
+	PID     int      `json:"pid"`
+	TID     int      `json:"tid,omitempty"`
+	Name    string   `json:"name"`
+	CPU     *float64 `json:"cpu"`
+	RSS     int64    `json:"rss"`
+	Started uint64   `json:"started,omitempty"`
 }
 type sampler struct {
 	last                               time.Time
@@ -39,6 +43,10 @@ type sampler struct {
 	firmware                           string
 	hz                                 float64
 	serviceReader                      serviceReader
+	lastFirmware, lastServices         time.Time
+	voltage, throttle, thermalLimit    any
+	units                              []string
+	serviceStates                      map[string]string
 }
 
 func read(path string) string {
@@ -264,7 +272,7 @@ func rank(rows []taskRow, count int, byRAM bool) []taskRow {
 	return rows[:min(count, len(rows)):min(count, len(rows))]
 }
 
-func (s *sampler) processes(c settings, seconds float64) (object, int, int) {
+func (s *sampler) processes(c settings, seconds float64) (object, int, int, []taskRow) {
 	entries, _ := os.ReadDir("/proc")
 	current := map[taskID]uint64{}
 	rows, threads := []taskRow{}, []taskRow{}
@@ -281,9 +289,10 @@ func (s *sampler) processes(c settings, seconds float64) (object, int, int) {
 		if len(f) < 22 {
 			return taskRow{}, 0, false
 		}
-		row := taskRow{PID: pid, TID: tid, Name: strings.ToValidUTF8(right[:end], "�"), RSS: int64(number(f[21])) * int64(os.Getpagesize())}
+		row := taskRow{PID: pid, TID: tid, Name: strings.ToValidUTF8(right[:end], "�"),
+			RSS: int64(number(f[21])) * int64(os.Getpagesize()), Started: number(f[19])}
 		if c.Modules.Processes {
-			key := taskID{pid, tid, number(f[19])}
+			key := taskID{pid, tid, row.Started}
 			ticks := number(f[11]) + number(f[12])
 			if len(current) < 4096 {
 				current[key] = ticks
@@ -333,9 +342,10 @@ func (s *sampler) processes(c settings, seconds float64) (object, int, int) {
 	}
 	s.tasks = current
 	ram := append([]taskRow{}, rows...)
-	cpu := rank(rows, c.Top, false)
-	ram = rank(ram, c.Top, true)
-	return object{"cpu": cpu, "ram": ram, "threads": rank(threads, c.Top, false)}, count, threadCount
+	top := max(c.Top, 10)
+	cpu := rank(rows, top, false)
+	ram = rank(ram, top, true)
+	return object{"cpu": cpu, "ram": ram, "threads": rank(threads, top, false)}, count, threadCount, rows
 }
 
 func command(path string, args ...string) string {
@@ -373,7 +383,7 @@ func (s *sampler) sample(c settings) reading {
 	_ = syscall.Statfs(c.Mount, &fs)
 	size := uint64(fs.Frsize)
 	free, used := fs.Bavail*size, subtract(fs.Blocks, fs.Bfree)*size
-	rows, count, threadCount := s.processes(c, seconds)
+	rows, count, threadCount, processList := s.processes(c, seconds)
 	load := []float64{0, 0, 0}
 	if f := strings.Fields(read("/proc/loadavg")); len(f) >= 3 {
 		for i := range load {
@@ -389,29 +399,35 @@ func (s *sampler) sample(c settings) reading {
 	if c.Modules.Network {
 		network, down, up = s.interfaces(seconds)
 	}
-	var voltage, throttle, limit any
-	if c.Modules.Firmware && s.firmware != "" {
+	if c.Modules.Firmware && s.firmware != "" && now.Sub(s.lastFirmware) >= 10*time.Second {
+		s.lastFirmware = now
+		s.voltage, s.throttle, s.thermalLimit = nil, nil, nil
 		out := command(s.firmware, "get_throttled")
 		if _, value, ok := strings.Cut(out, "="); ok {
 			if bits, err := strconv.ParseUint(value, 0, 64); err == nil {
-				voltage = bits&1 != 0
-				throttle = bits&4 != 0
-				limit = bits&8 != 0
+				s.voltage = bits&1 != 0
+				s.throttle = bits&4 != 0
+				s.thermalLimit = bits&8 != 0
 			}
 		}
 	}
 	services := map[string]string{}
 	if c.Modules.Services && len(c.Services) > 0 {
-		services = s.serviceReader.states(c.Services)
+		if now.Sub(s.lastServices) >= 5*time.Second || !slices.Equal(s.units, c.Services) {
+			s.lastServices = now
+			s.units = c.Services
+			s.serviceStates = s.serviceReader.states(c.Services)
+		}
+		services = s.serviceStates
 	}
 	temp := temperature()
 	metrics := map[string]*float64{"cpu": cpu, "temperature": temp, "ram": fp(fraction(total-available, total)),
 		"swap": fp(fraction(swap, m["SwapTotal"])), "disk": fp(fraction(used, used+free)), "download": down, "upload": up}
 	body := object{"host": s.host, "os": s.release, "model": s.model, "arch": s.architecture, "time": now.Unix(),
 		"uptime": uint64(uptime), "cpu": cpu, "cores": cores, "mhz": frequency(), "load": load, "temperature": temp,
-		"voltage": voltage, "throttle": throttle, "limit": limit, "ram": metrics["ram"], "swap": metrics["swap"],
+		"voltage": s.voltage, "throttle": s.throttle, "limit": s.thermalLimit, "ram": metrics["ram"], "swap": metrics["swap"],
 		"swap_used": swap, "swap_total": m["SwapTotal"], "disk": metrics["disk"], "memory": object{"total": total, "used": total - available, "available": available, "cache": cache},
 		"storage": object{"total": fs.Blocks * size, "free": free, "used": used, "mount": c.Mount}, "network": network,
 		"download": down, "upload": up, "services": services, "top": rows, "threads": threadCount, "processes": count}
-	return reading{body, metrics, now}
+	return reading{body: body, values: metrics, now: now, processList: processList, cores: cores}
 }

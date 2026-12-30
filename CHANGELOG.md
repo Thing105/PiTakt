@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Draw a separate chart per CPU core and scale the vertical axes to the displayed values.
+- Show alert threshold units and reset individual rules to their defaults.
+- Allow direct dashboard access from the same private IPv4 subnet when a LAN address is configured.
+- Show newer installed-package versions from the local APT indexes in System details.
+- Configure the ntfy connection, access token and active alert rules from the dashboard.
 - Add an optional ntfy connection check with a test notification from the dashboard.
 - Add opt-in threshold alerts with cooldown, hysteresis and recovery messages.
 

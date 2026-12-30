@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +80,39 @@ func TestSampleShapeOnLinux(t *testing.T) {
 	}
 	if len(body["top"].(object)["threads"].([]taskRow)) == 0 {
 		t.Fatal("missing thread metrics")
+	}
+}
+
+func TestLANAccessChecksSubnetAndHost(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := lanHandler("192.168.10.2", "pi.local", "8765", netip.MustParsePrefix("192.168.10.0/24"), next)
+	for _, trial := range []struct {
+		remote, host string
+		want         int
+	}{
+		{"192.168.10.3:1234", "PI.local.:8765", 204},
+		{"192.168.10.3:1234", "192.168.10.2:8765", 204},
+		{"192.168.10.3:1234", "unknown.example:8765", 421},
+		{"192.168.10.3:1234", "pi.local:80", 421},
+		{"192.168.11.3:1234", "pi.local:8765", 403},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.Host, request.RemoteAddr = trial.host, trial.remote
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, request)
+		if reply.Code != trial.want {
+			t.Errorf("%s to %s: got %d, want %d", trial.remote, trial.host, reply.Code, trial.want)
+		}
+	}
+	for _, invalid := range []settings{
+		{LANHost: "0.0.0.0"}, {LANHost: "::"}, {LANHost: "198.51.100.2"},
+		{LANHost: "192.168.10.2", LANName: "pi.example"}, {LANHost: "192.168.10.2", Secure: true},
+	} {
+		if validateLAN(invalid) == nil {
+			t.Errorf("accepted invalid LAN address or mode: %s %s", invalid.LANHost, invalid.LANName)
+		}
 	}
 }
 
