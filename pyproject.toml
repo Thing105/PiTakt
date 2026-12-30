@@ -9,7 +9,7 @@ description = "Single-host monitoring for small Linux machines"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["psutil>=6.0,<8", "bottle>=0.13.4,<0.14", "waitress>=3.0.2,<4", "tomli-w>=1.2,<2"]
+dependencies = ["waitress>=3.0.2,<4", "tomli-w>=1.2,<2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "WebTest>=3", "ruff>=0.11"]

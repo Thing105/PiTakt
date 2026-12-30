@@ -42,6 +42,7 @@ DEFAULTS = {
     "history": dict(enabled=False, interval=60, days=7, fields=list(FIELDS[:5])),
     "ntfy": dict(
         enabled=False,
+        automatic=False,
         server="https://ntfy.sh",
         topic="",
         priority=3,
@@ -69,12 +70,16 @@ EDITABLE = (
     "history",
     "rules",
 )
-PUSH_EDITABLE = ("enabled", "priority", "recovery", "snapshot", "retries")
+PUSH_EDITABLE = ("enabled", "automatic", "priority", "recovery", "snapshot", "retries")
 
 
 def check(ok):
     if not ok:
         raise ValueError("Invalid configuration")
+
+
+def valid_token(token):
+    return isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9._~-]{0,256}", token)
 
 
 def merge(base, patch):
@@ -115,9 +120,16 @@ def validate(c):
     n = c["ntfy"]
     server = urlsplit(n["server"])
     check(
-        server.scheme == "https"
-        and server.hostname
-        and not (server.username or server.password or server.query or server.fragment)
+        server.hostname
+        and (
+            server.scheme == "https"
+            or (server.scheme == "http" and server.hostname in ("127.0.0.1", "::1"))
+        )
+        and server.username is None
+        and server.password is None
+        and not (server.query or server.fragment)
+        and re.fullmatch(r"(?:/[A-Za-z0-9._~%-]+)*/?", server.path)
+        and all(32 < ord(char) < 127 for char in n["server"])
     )
     check(server.port is None or server.port > 0)
     check(
@@ -177,6 +189,12 @@ class Config:
             isinstance(self.auth.get("username"), str) and self.auth["username"].strip()
         )
         check(re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", self.auth.get("hash", "")))
+        token = self.auth.get("token", "")
+        check(valid_token(token))
+        check(
+            not (token and self.data["ntfy"]["enabled"])
+            or urlsplit(self.data["ntfy"]["server"]).scheme == "https"
+        )
 
     @classmethod
     def create(cls, path, username, password):
@@ -191,11 +209,7 @@ class Config:
         else:
             save(
                 config_file,
-                {
-                    k: v
-                    for k, v in DEFAULTS.items()
-                    if k not in ("ntfy", "rules", "services")
-                },
+                {k: v for k, v in DEFAULTS.items() if k != "services"},
             )
         save(path / "credentials.toml", dict(username=username, hash=digest, token=""))
         return cls(path)

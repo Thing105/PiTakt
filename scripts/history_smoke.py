@@ -1,4 +1,4 @@
-"""Measure an isolated 0.2 instance on Linux with history enabled."""
+"""Check the resource budget of an isolated PiTakt instance on Linux."""
 
 import argparse
 import json
@@ -6,27 +6,110 @@ import os
 import secrets
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from http.cookiejar import CookieJar
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Event, Thread
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from pitakt.config import FIELDS, Config, save
 from pitakt.history import MAX_PAGES, MAX_POINTS, History
+from pitakt.ntfy import TEST_MESSAGE
+
+
+@contextmanager
+def local_ntfy(tls_dir=None, token="", alarm_received=None):
+    received = Event()
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path != "/test" or (
+                token and self.headers.get("Authorization") != "Bearer " + token
+            ):
+                self.send_error(400)
+                return
+            if body == TEST_MESSAGE:
+                received.set()
+            elif (
+                body == b"PiTakt: Memory utilization alert."
+                and alarm_received is not None
+            ):
+                alarm_received.set()
+            else:
+                self.send_error(400)
+                return
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Receiver) as server:
+        if tls_dir is not None:
+            cert, key = tls_dir / "ntfy-test.pem", tls_dir / "ntfy-test.key"
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-days",
+                    "1",
+                    "-subj",
+                    "/CN=localhost",
+                    "-addext",
+                    "subjectAltName=IP:127.0.0.1",
+                    "-keyout",
+                    str(key),
+                    "-out",
+                    str(cert),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_tls.load_cert_chain(cert, key)
+            server.socket = server_tls.wrap_socket(server.socket, server_side=True)
+            fingerprint = subprocess.check_output(
+                ["openssl", "x509", "-in", str(cert), "-subject_hash", "-noout"],
+                text=True,
+            ).strip()
+            (tls_dir / (fingerprint + ".0")).symlink_to(cert.name)
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield server.server_port, received
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 def proc_memory(pid):
     fields = {}
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
         key, value = line.split(":", 1)
-        if key in {"VmRSS", "VmSwap"}:
+        if key in {"VmHWM", "VmSwap"}:
             fields[key] = int(value.split()[0])
-    return fields["VmRSS"], fields["VmSwap"]
+    return fields["VmHWM"], fields["VmSwap"]
+
+
+def enforce_budget(peak_rss, peak_swap, max_rss_mib):
+    if peak_rss > max_rss_mib * 1024 or peak_swap:
+        raise SystemExit(
+            f"Resource budget exceeded: {peak_rss} KiB peak RSS / {peak_swap} KiB swap "
+            f"(limit {max_rss_mib * 1024} KiB RSS / 0 KiB swap)"
+        )
 
 
 def seed_history(root, config, days):
@@ -69,15 +152,61 @@ def seed_capacity(root, config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=65)
+    parser.add_argument(
+        "--repeat-ntfy",
+        action="store_true",
+        help="Repeat the ntfy test every 35 seconds.",
+    )
+    parser.add_argument(
+        "--native-bin", type=Path, help="Run the compiled backend instead of Python."
+    )
+    parser.add_argument(
+        "--max-rss-mib", type=int, default=20, help="Maximum process RSS in MiB."
+    )
     seed = parser.add_mutually_exclusive_group()
     seed.add_argument("--seed-days", type=int, default=0, choices=range(8))
     seed.add_argument("--near-capacity", action="store_true")
+    seed.add_argument(
+        "--live-only",
+        action="store_true",
+        help="Measure the dashboard with history and ntfy off.",
+    )
     parser.add_argument("--verify-shutdown", action="store_true")
+    parser.add_argument(
+        "--all-modules",
+        action="store_true",
+        help="Include threads and a systemd service.",
+    )
+    parser.add_argument(
+        "--ntfy", action="store_true", help="Send one test to a local receiver."
+    )
+    parser.add_argument(
+        "--ntfy-tls",
+        action="store_true",
+        help="Use verified HTTPS and a temporary token.",
+    )
+    parser.add_argument(
+        "--automatic",
+        action="store_true",
+        help="Trigger a real RAM rule against the local receiver.",
+    )
     args = parser.parse_args()
-    if args.seconds < 65:
-        parser.error("Use at least 65 seconds to observe a committed batch.")
+    if args.ntfy_tls or args.automatic:
+        args.ntfy = True
+    if args.repeat_ntfy and not args.ntfy:
+        parser.error("--repeat-ntfy requires an ntfy receiver.")
+    if args.max_rss_mib <= 0:
+        parser.error("The RSS limit must be positive.")
+    if args.live_only and (args.ntfy or args.verify_shutdown):
+        parser.error("--live-only cannot test ntfy or flush pending history.")
+    minimum = 5 if args.live_only else 65
+    if args.seconds < minimum:
+        parser.error(f"Use at least {minimum} seconds for the selected workload.")
 
-    with tempfile.TemporaryDirectory(prefix="pitakt-history-") as directory:
+    with ExitStack() as stack:
+        directory = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix="pitakt-history-")
+        )
         root = Path(directory)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -85,9 +214,34 @@ def main():
         password = secrets.token_urlsafe(24)
         cfg = Config.create(root, "smoke-test", password)
         cfg.data["port"] = port
-        cfg.data["history"].update(enabled=True, interval=10)
+        if args.all_modules:
+            cfg.data["modules"]["threads"] = True
+            cfg.data["services"] = ["systemd-journald.service"]
+        cfg.data["history"].update(enabled=not args.live_only, interval=10)
         if args.near_capacity:
             cfg.data["history"].update(days=30, fields=list(FIELDS))
+        if args.ntfy:
+            scheme = "https" if args.ntfy_tls else "http"
+            token = "tk_" + secrets.token_urlsafe(24) if args.ntfy_tls else ""
+            alarm_received = Event() if args.automatic else None
+            trust = root / "trust" if args.ntfy_tls else None
+            if trust is not None:
+                trust.mkdir(mode=0o700)
+            notify_port, delivered = stack.enter_context(
+                local_ntfy(trust, token, alarm_received)
+            )
+            cfg.data["ntfy"].update(
+                enabled=True,
+                automatic=args.automatic,
+                server=f"{scheme}://127.0.0.1:{notify_port}",
+                topic="test",
+            )
+            if args.automatic:
+                for key, rule in cfg.data["rules"].items():
+                    rule["enabled"] = key == "ram"
+                cfg.data["rules"]["ram"].update(threshold=1, hysteresis=0)
+            if token:
+                cfg.credentials(token=token)
         save(cfg.file, cfg.data)
         if args.near_capacity:
             seeded_until, oldest = seed_capacity(root, cfg.data["history"])
@@ -115,8 +269,23 @@ def main():
             return total, earliest, points, path.stat().st_size
 
         env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+        if args.ntfy_tls:
+            env.pop("SSL_CERT_FILE", None)
+            env["SSL_CERT_DIR"] = str(trust)
+        if args.native_bin:
+            env["PITAKT_RESOURCE_DIAGNOSTICS"] = "1"
+            assets = Path(__file__).resolve().parents[1] / "pitakt" / "static"
+            command = [
+                str(args.native_bin.resolve()),
+                "--data-dir",
+                directory,
+                "--assets-dir",
+                str(assets),
+            ]
+        else:
+            command = [sys.executable, "-m", "pitakt", "--data-dir", directory, "serve"]
         child = subprocess.Popen(
-            [sys.executable, "-m", "pitakt", "--data-dir", directory, "serve"],
+            command,
             cwd=directory,
             env=env,
         )
@@ -137,14 +306,40 @@ def main():
             else:
                 raise RuntimeError("PiTakt did not become ready")
 
+            def send_test():
+                delivered.clear()
+                test = Request(
+                    url + "ntfy/test",
+                    b"{}",
+                    {"Content-Type": "application/json", "X-PiTakt": "1"},
+                )
+                with opener.open(test, timeout=5) as response:
+                    assert response.status == 202
+                assert delivered.wait(5), (
+                    "The local receiver did not get the test notification"
+                )
+
             start = time.monotonic()
+            next_ntfy = start + 35
+            test_count = 0
+            if args.ntfy:
+                send_test()
+                test_count += 1
             next_poll = start
             peak_rss = peak_swap = 0
             long_points = 0
             while time.monotonic() - start < args.seconds:
+                if args.repeat_ntfy and time.monotonic() >= next_ntfy:
+                    send_test()
+                    next_ntfy += 35
+                    test_count += 1
                 if time.monotonic() >= next_poll:
-                    get("live")
-                    get("history?range=1h")
+                    live = get("live")["data"]
+                    if args.all_modules:
+                        assert live["top"]["threads"]
+                        assert live["services"]["systemd-journald.service"] == "active"
+                    history = get("history?range=1h")
+                    assert history["enabled"] == (not args.live_only)
                     if args.seed_days or args.near_capacity:
                         window = "30d" if args.near_capacity else "7d"
                         long_points = len(get("history?range=" + window)["rows"])
@@ -155,8 +350,18 @@ def main():
                 peak_swap = max(peak_swap, swap)
                 time.sleep(0.25)
 
-            total, earliest, points, db_size = db_stats()
-            assert points >= 6, f"Expected a committed batch, got {points} points"
+            if args.live_only:
+                assert not (root / "history.sqlite").exists()
+                total = points = db_size = 0
+            else:
+                total, earliest, points, db_size = db_stats()
+                assert points >= 6, f"Expected a committed batch, got {points} points"
+            if args.ntfy:
+                assert get("live")["ntfy_test"] == "sent"
+            if args.automatic:
+                assert alarm_received.is_set(), (
+                    "The local receiver did not get the automatic RAM alert"
+                )
             if args.near_capacity:
                 assert earliest > oldest, (
                     "Expected capacity pruning to remove the oldest rows"
@@ -168,13 +373,12 @@ def main():
                 assert db_stats()[2] > points, (
                     "Normal shutdown did not commit pending rows"
                 )
-            assert peak_rss < 30 * 1024, f"Peak RSS {peak_rss / 1024:.2f} MiB"
-            assert peak_swap == 0, f"PiTakt swapped {peak_swap} KiB"
             print(
                 f"{args.seconds} s: {peak_rss / 1024:.2f} MiB peak RSS, {peak_swap} KiB swap, "
                 f"{points} new rows, {total} total rows, {long_points} long-range points, "
-                f"{db_size} bytes on disk"
+                f"{db_size} bytes on disk, {test_count} delivered test notifications"
             )
+            enforce_budget(peak_rss, peak_swap, args.max_rss_mib)
         finally:
             if child.poll() is None:
                 child.terminate()

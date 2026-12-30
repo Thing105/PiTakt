@@ -8,37 +8,56 @@ import tempfile
 import time
 from pathlib import Path
 
-import psutil
+from history_smoke import local_ntfy, proc_memory
 from playwright.sync_api import expect, sync_playwright
 
 from pitakt.config import FIELDS, Config, save
 from pitakt.history import History
+from pitakt.linux_metrics import CLOCK_TICKS, parse_task_stat
 
 
-def measure(proc, seconds=15):
+def measure(pid, seconds=15):
     start = time.monotonic()
-    cpu_start = sum(proc.cpu_times()[:2])
+    stat = Path(f"/proc/{pid}/stat")
+    cpu_start = parse_task_stat(stat.read_text())[1]
     peak_rss = 0
     while time.monotonic() - start < seconds:
-        peak_rss = max(peak_rss, proc.memory_info().rss)
+        peak_rss = max(peak_rss, proc_memory(pid)[0])
         time.sleep(0.5)
     elapsed = time.monotonic() - start
-    cpu = 100 * (sum(proc.cpu_times()[:2]) - cpu_start) / elapsed
-    return f"{peak_rss / 2**20:.1f} MiB RSS, {cpu:.2f}% of one CPU"
+    cpu = (
+        100
+        * (parse_task_stat(stat.read_text())[1] - cpu_start)
+        / (elapsed * CLOCK_TICKS)
+    )
+    return f"{peak_rss / 1024:.1f} MiB RSS, {cpu:.2f}% of one CPU"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--history", action="store_true")
+    parser.add_argument("--ntfy", action="store_true")
+    parser.add_argument(
+        "--native-bin", type=Path, help="Run the compiled backend instead of Python."
+    )
     parser.add_argument(
         "--quick", action="store_true", help="Skip the two performance windows."
     )
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        tmp = stack.enter_context(tempfile.TemporaryDirectory())
+        sock = stack.enter_context(socket.socket())
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         sock.close()
         cfg = Config.create(Path(tmp), "operator", "example-smoke-password")
+        if args.ntfy:
+            notify_port, delivered = stack.enter_context(local_ntfy())
+            cfg.data["ntfy"].update(
+                enabled=True, server=f"http://127.0.0.1:{notify_port}", topic="test"
+            )
         if args.history:
             cfg.data["history"].update(enabled=True, fields=["cpu", "ram"])
             recorder = History(Path(tmp), cfg.data["history"])
@@ -53,8 +72,18 @@ def main():
             assert recorder.flush(now)
         save(cfg.file, dict(cfg.data, port=port))
         url = f"http://127.0.0.1:{port}/"
+        command = ["pitakt", "--data-dir", tmp, "serve"]
+        if args.native_bin:
+            assets = Path(__file__).resolve().parents[1] / "pitakt" / "static"
+            command = [
+                str(args.native_bin.resolve()),
+                "--data-dir",
+                tmp,
+                "--assets-dir",
+                str(assets),
+            ]
         process = subprocess.Popen(
-            ["pitakt", "--data-dir", tmp, "serve"],
+            command,
             cwd=tmp,
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
@@ -81,9 +110,8 @@ def main():
                             break
                     except OSError:
                         time.sleep(0.1)
-                proc = psutil.Process(process.pid)
                 if not args.quick:
-                    print("Idle:", measure(proc), flush=True)
+                    print("Idle:", measure(process.pid), flush=True)
                 page.goto(url)
                 expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
                 page.get_by_label("Username").fill("operator")
@@ -93,11 +121,19 @@ def main():
                     page.get_by_role("heading", name="System overview")
                 ).to_be_visible()
                 expect(page.locator("#status")).to_contain_text("Updated")
+                if args.ntfy:
+                    page.get_by_role("button", name="Send test notification").click()
+                    assert delivered.wait(5)
+                    expect(page.locator("#ntfy-status")).to_contain_text(
+                        "Test notification sent.", timeout=12_000
+                    )
+                else:
+                    expect(page.locator("#ntfy-panel")).to_be_hidden()
                 expect(page.locator("#tasks tr")).to_have_count(5)
                 page.select_option("#ranking", "ram")
                 expect(page.locator("#tasks tr")).to_have_count(5)
                 if not args.quick:
-                    print("Visible dashboard:", measure(proc), flush=True)
+                    print("Visible dashboard:", measure(process.pid), flush=True)
                 assert not any(
                     "/api/history" in name
                     for name in page.evaluate(

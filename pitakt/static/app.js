@@ -21,6 +21,7 @@ const metricLabels = {
 };
 let historyData;
 let historyRequest = 0;
+let sendingTest = false;
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -61,6 +62,8 @@ function showLogin() {
   historyCanvas.hidden = true;
   byId("history-controls").hidden = true;
   historyStatus.textContent = "";
+  byId("ntfy-panel").hidden = true;
+  byId("ntfy-feedback").textContent = "";
   dashboard.hidden = true;
   byId("logout").hidden = true;
   signIn.hidden = false;
@@ -271,6 +274,38 @@ function render(data) {
   renderTasks();
 }
 
+function renderNotification(state) {
+  byId("ntfy-panel").hidden = state === "disabled" || !state;
+  byId("ntfy-test").disabled = sendingTest || state === "pending";
+  const messages = {
+    idle: "Send a test to check delivery to the configured topic.",
+    pending: "Sending test notification…",
+    sent: "Test notification sent.",
+    failed: "Delivery failed. Check the ntfy settings and try again.",
+  };
+  byId("ntfy-status").textContent = messages[state] || "";
+}
+
+async function sendTestNotification() {
+  const generation = sessionGeneration;
+  const feedback = byId("ntfy-feedback");
+  sendingTest = true;
+  byId("ntfy-test").disabled = true;
+  feedback.textContent = "";
+  try {
+    const result = await request("ntfy/test", {});
+    if (generation !== sessionGeneration) return;
+    if (result.status === 401) showLogin();
+    else if (result.status === 202) renderNotification("pending");
+    else if (result.status === 429) feedback.textContent = "Wait 30 seconds between tests.";
+    else feedback.textContent = "Could not queue a test notification.";
+  } catch {
+    if (generation === sessionGeneration) feedback.textContent = "Could not reach PiTakt.";
+  } finally {
+    sendingTest = false;
+  }
+}
+
 async function poll() {
   if (document.hidden || updating) return;
   updating = true;
@@ -288,6 +323,7 @@ async function poll() {
     const payload = await result.json();
     if (generation !== sessionGeneration) return;
     render(payload.data);
+    renderNotification(payload.ntfy_test);
     delay = payload.interval * 1000;
     const age = Date.now() / 1000 - payload.data.time;
     status.dataset.state = age > payload.interval * 3 ? "stale" : "live";
@@ -337,6 +373,7 @@ byId("logout").addEventListener("click", async () => {
   }
 });
 ranking.addEventListener("change", renderTasks);
+byId("ntfy-test").addEventListener("click", sendTestNotification);
 historyPanel.addEventListener("toggle", () => {
   if (historyPanel.open) loadHistory();
 });
