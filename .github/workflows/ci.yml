@@ -21,6 +21,7 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: python -m pytest -q
+      - run: bash -n scripts/install.sh
       - name: Install Chromium for browser checks
         if: matrix.runner == 'ubuntu-24.04'
         run: |

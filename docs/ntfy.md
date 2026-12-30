@@ -1,62 +1,40 @@
-# Test the ntfy connection
+# ntfy alerts
 
-PiTakt can send test messages and optional automatic alerts to the public ntfy
-service or a self-hosted instance.
+Open **Alerts** in the native dashboard, enable ntfy, enter your server and a
+topic you control, and save the connection. For authenticated topics, enter an
+access token. Leave the token field blank to keep it on later edits. PiTakt
+keeps it in the private profile and sends it only over HTTPS. A development
+receiver can use unauthenticated HTTP on literal loopback addresses.
 
-1. Choose a topic you control. On shared servers, use a topic with access
-   restrictions if available.
-2. Set `enabled = true` and your topic in the `[ntfy]` section of
-   `config.toml`. Set `server` to the ntfy HTTPS base URL if you use your own
-   instance. A local development receiver can use HTTP at the literal
-   loopback addresses `127.0.0.1` or `::1` without a token.
-3. If the topic requires authentication, stop PiTakt and run
-   `pitakt ntfy-token` as the account that runs PiTakt. Use the same
-   `--data-dir` option as for serving, if applicable. Enter the token at the
-   hidden prompt. PiTakt stores it in the private credential file. An empty
-   entry clears it.
-4. Start PiTakt, sign in, and use **Send test notification** under
-   **Notifications**. The status shows whether ntfy accepted the test.
-   Check the subscriber separately for delivery to your phone or browser.
+**Send test notification** checks basic delivery. **Test enabled alerts** sends
+one marked test per saved, enabled rule. Each test uses the real alarm text
+with the latest value and waits three seconds before the next submission.
+The count reports what ntfy accepted.
 
-`priority` accepts values from 1 to 5. `retries` sets up to three retries after
-the initial attempt. PiTakt retries temporary HTTP and network errors with a
-bounded exponential delay and does not follow redirects. One test can run
-at a time, with at least 30 seconds between attempts. The notification sends
-a fixed message without hostnames, measurements, or process information.
-PiTakt records a generic error if transmission fails. The token is sent only
-as an authorization header over HTTPS.
+## Android Push and rapid tests
 
-PiTakt verifies TLS certificates and hostnames. On Linux systems with a hashed
-CA directory, it loads the required issuer on demand. Set `SSL_CERT_DIR` to a
-hashed CA directory or `SSL_CERT_FILE` to a CA bundle if the ntfy server uses
-a private issuer. These settings apply to the PiTakt process.
+On ntfy.sh, the Firebase delivery limit can affect a burst of messages. In
+testing, all eight alarms were present in the topic history and only the
+first five appeared as Android push notifications. The [ntfy incident
+report](https://github.com/binwiederhier/ntfy/issues/2249) describes the
+provider's burst limit and the distinction between publishing and Firebase
+push delivery.
 
-See the [ntfy publishing documentation](https://docs.ntfy.sh/publish/).
+To receive every message from a rapid test on Android, open the topic's
+subscription settings in the ntfy app and enable **Instant delivery**. This
+uses a direct subscription. For ordinary, spaced-out alerts, Firebase
+notifications may suffice. Keep Instant delivery enabled if rapid delivery
+matters. [ntfy phone documentation](https://docs.ntfy.sh/subscribe/phone/#instant-delivery)
 
 ## Automatic rules
 
-Set `automatic = true` in the enabled `[ntfy]` section and restart PiTakt
-to enable automatic alerts. Both settings default to off. Automatic rules
-cover CPU utilization, RAM, swap and storage percentages, CPU temperature in
-degrees Celsius and supported firmware flags. Systemd service alerts and
-process summaries are planned for later work.
+Enable **Send automatic alerts**, select the rules and save. Rules cover CPU
+load, memory, swap, storage, CPU temperature and supported firmware flags.
+A rule triggers at its threshold after the configured duration. Hysteresis
+sets how far the value must fall before recovery, and cooldown limits how
+often the rule can fire again. A missing measurement resets a pending trigger.
+Real alerts and recovery messages include the sampled value when available.
 
-Use the `[rules.cpu]` section in the example configuration as a starting
-point. Available rules are `cpu`, `ram`, `swap`, `disk`, `temperature`,
-`critical`, `voltage` and `throttle`. Set `enabled = false` under a rule
-to skip it. `duration` and `cooldown` use seconds. Numeric rules trigger at
-or above `threshold` and require that condition to persist for the duration.
-When `hysteresis` is greater than zero, a rule clears at or below
-`threshold - hysteresis`. When it is zero, a rule clears below the threshold.
-The firmware flags use threshold 1 and hysteresis 0. Temperature warning and
-critical rules are evaluated independently.
-
-A missing measurement or a long gap resets an unfinished duration. It does
-not clear an open alert. With `recovery = true`, PiTakt sends a recovery only
-if ntfy accepted the corresponding alert. Alerts contain fixed labels and no
-raw readings, process names or host identifiers.
-
-One background worker sends notifications and exits when the queue drains.
-Up to eight items can wait for delivery. If the queue is full, PiTakt drops new
-items and keeps monitoring. This queue is in memory. A complete device or
-network outage can prevent PiTakt from delivering messages.
+The outgoing queue is bounded. PiTakt verifies TLS certificates and hostnames.
+For a privately issued ntfy server certificate, configure a trusted issuer
+using the service environment's `SSL_CERT_FILE` or `SSL_CERT_DIR`.

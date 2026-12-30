@@ -125,10 +125,22 @@ func (app *application) testNotification(w http.ResponseWriter, r *http.Request)
 		reject(w, 404)
 		return
 	}
-	if time.Now().Before(app.nextTest) || !active.notifier.submitTest() {
+	var batch []string
+	if r.URL.Path == "/api/ntfy/test-alerts" {
+		configured := app.c.Rules
+		if prefs := app.livePrefs.Load(); prefs != nil {
+			configured = prefs.Rules
+		}
+		batch = enabledAlertKeys(configured)
+		if len(batch) == 0 {
+			reject(w, 422)
+			return
+		}
+	}
+	if time.Now().Before(app.nextTest) || !active.notifier.submitTest(batch, app.current.Load) {
 		reject(w, 429)
 		return
 	}
 	app.nextTest = time.Now().Add(30 * time.Second)
-	jsonResponse(w, 202, object{"status": "pending"})
+	jsonResponse(w, 202, object{"status": "pending", "total": len(batch)})
 }

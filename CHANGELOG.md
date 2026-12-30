@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Install PiTakt from source or a pip wheel and enable a systemd user service.
+- Report the local and LAN addresses and the certificate fingerprint at setup.
+- Record up to 128 logical CPU core series and query chart buckets in grouped SQLite reads.
+- Send a clearly marked ntfy test notification for each enabled alert rule.
+- Support HTTPS on the native LAN listener with a user-supplied certificate.
+- Generate a local certificate during LAN setup, and show its fingerprint and download on the sign-in page.
+- Allow users to opt in to a persistent HTTPS sign-in that lasts up to 30 days.
 - Draw a separate chart per CPU core and scale the vertical axes to the displayed values.
 - Show alert threshold units and reset individual rules to their defaults.
 - Allow direct dashboard access from the same private IPv4 subnet when a LAN address is configured.

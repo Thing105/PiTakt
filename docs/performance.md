@@ -1,5 +1,32 @@
 # Development measurements
 
+## Native installer preview benchmark
+
+| Platform | Workload | Duration | Peak process RSS | Observed swap | Mean process CPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Raspberry Pi 4, 1 GiB, ARM64 | Live metrics | 25 s | 13.37 MiB | 0 KiB | 0.44% |
+| Raspberry Pi 4, 1 GiB, ARM64 | Combined | 70 s | 17.58 MiB | 0 KiB | 14.77% |
+| Ubuntu WSL2, AMD64, 32 logical CPUs | Live metrics | 25 s | 12.82 MiB | 0 KiB | 0.92% |
+| Ubuntu WSL2, AMD64, 32 logical CPUs | Combined | 70 s | 17.43 MiB | 0 KiB | 7.61% |
+
+CPU is the measured process CPU time divided by wall time, expressed as a
+percentage of one logical CPU. Live-only uses five-second sampling and
+local API reads. The combined workload samples once a second, records
+every five seconds, and polls the live API, processes, per-core charts and
+long-range history against a near-capacity SQLite database. It includes
+systemd status, automatic alerts and two notifications to a verified local
+HTTPS receiver. Both machines recorded every logical CPU exposed to the
+test process, four on the Pi and 32 in WSL. These are short isolated
+measurements, including the preview's startup RSS but excluding browser
+memory and child helper CPU time.
+
+The grouped SQLite queries reduce the number of per-bucket calls. A 10 MiB
+Go memory target reduces garbage-collection overhead while leaving the Pi
+below the 20 MiB process RSS gate in this workload. The multi-day soak
+remains a separate acceptance step.
+
+## Earlier Python measurements
+
 These are short smoke measurements of the installed 0.1 development build on
 Ubuntu under WSL2, AMD64, Python 3.14.4. PiTakt sampled every five seconds.
 Each case used a 15-second window in each of two runs. RSS is the highest observed process RSS.

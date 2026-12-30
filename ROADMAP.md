@@ -9,9 +9,12 @@
 | 1.0 | Release preparation | Pi ARM64 and Linux AMD64 validation, security review, operating docs and owner approval |
 
 The current Raspberry Pi performance gate is at most 20 MiB peak process RSS
-and 0 KiB observed process swap. The live-only build exceeds that RSS budget.
-Profile and reduce the web runtime before assuming history or ntfy tuning can
-close the gap. Recheck idle, dashboard and combined workloads after each change.
+and 0 KiB observed process swap. Keep cold install and combined benchmarks
+separate from the multi-day soak. See the [measured workloads](docs/performance.md).
+
+Before the first release, repeat a clean install on the target Pi, then run
+the multi-day soak. Expand hardware coverage to more Raspberry Pi models
+and a non-WSL AMD64 system. GPU telemetry remains a separate feature.
 
 Run the extended Raspberry Pi soak test during preparation for the first
 release. Before then, use short isolated install, compatibility and resource

@@ -1,9 +1,9 @@
-# Compiled PiTakt prototype
+# Native PiTakt backend
 
-This is a parallel backend for evaluating the Raspberry Pi memory budget.
-It serves the existing files under `pitakt/static/` and uses the same
-dashboard API paths. It binds to loopback by default. Keep the existing deployment and
-its data directory separate during evaluation.
+This is the Go backend built for the Raspberry Pi memory budget. It serves
+the dashboard under `pitakt/static/` and binds to loopback by default.
+See the [installation guide](../docs/installation.md) for the pip installer,
+systemd autostart and phone certificate setup.
 
 ## Install a local preview wheel
 
@@ -14,7 +14,7 @@ the target system. Go is needed only to build the wheel.
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install ./pitakt_native-0.3.0.dev0-py3-none-linux_aarch64.whl
+python -m pip install ./pitakt_native-VERSION-py3-none-linux_aarch64.whl
 pitakt-native init
 pitakt-native serve
 ```
@@ -33,6 +33,25 @@ still pending.
 
 ## Access from the local network
 
+For a new LAN installation, initialize the directory with its private IPv4
+address and optional DNS name to generate the TLS files automatically:
+
+```sh
+pitakt-native init --lan-host 192.168.1.20 --lan-name mypi.local
+pitakt-native serve
+```
+
+HTTPS defaults to port 8766 for this setup. Open the HTTP sign-in page to
+view the certificate details, download the public CA and open the HTTPS
+address. Verify the SHA-256 fingerprint against the one printed by
+initialization before installing the CA on your device. The CA signing key
+is used only during setup. An existing TLS installation can point
+`lan_ca_cert` at its public DER CA certificate to enable these controls.
+
+On HTTPS, **Keep me signed in for 30 days** persists the session across
+PiTakt and browser restarts. Signing out or changing the password revokes
+the saved session. Only session token digests are saved in the data directory.
+
 To access the dashboard over HTTP from the same private IPv4 subnet, add
 these top-level settings to `config.toml` and restart PiTakt:
 
@@ -47,7 +66,24 @@ the system's mDNS service. The address and configured name use the same port
 as the loopback listener. The LAN listener accepts requests from its own
 subnet and requires sign-in for metrics and settings. HTTP sends credentials
 and session cookies without transport encryption. Use the existing HTTPS
-reverse proxy option for encrypted access.
+reverse proxy option or configure TLS directly on the LAN listener.
+
+To enable HTTPS on the LAN port, add the PEM certificate chain and matching
+private key to the PiTakt data directory and configure both paths at the top
+level of `config.toml`:
+
+```toml
+lan_tls_cert = "lan-cert.pem"
+lan_tls_key = "lan-key.pem"
+lan_tls_port = 8766
+```
+
+Absolute paths are also accepted. Keep the key accessible only to the PiTakt
+service account. The certificate must cover the address or hostname used by
+the browser, and the client must trust its issuer. Restart PiTakt and use
+`https://` on the configured TLS port. With `lan_tls_port` set, the regular
+LAN port continues to serve HTTP. Omit the TLS port to switch that LAN port
+to HTTPS. HTTPS uses a separate Secure session cookie.
 
 ## Dashboard controls
 
@@ -69,6 +105,11 @@ retries and alert rules. Changes apply while PiTakt is running. Web connection
 settings are saved in the private `ntfy-settings.json` file and take precedence
 over the original ntfy connection in `config.toml` and `credentials.toml`.
 The dashboard only reports whether a token is saved.
+Use **Test enabled alerts** to publish one marked test message for each saved,
+enabled rule in order, even while automatic alerts are paused. Each test
+uses the regular alert message and the latest sampled value, with a
+three-second interval between submissions. The summary counts messages
+accepted by ntfy. This test leaves live alert state intact.
 
 System details checks the local APT package indexes at startup and once per
 hour. It counts installed, non-held packages with a newer version in the cache.
@@ -103,14 +144,17 @@ python scripts/history_smoke.py --seconds 125 --near-capacity --ntfy-tls \
 
 Run the second command on an ARM64 Pi. It creates a private temporary data
 directory, a test account, a local TLS receiver and a generated certificate.
-It measures the Linux process RSS high-water mark and samples process swap.
+It measures the Linux process RSS high-water mark, CPU time and observed
+process swap. One fully busy logical CPU is 100%.
 The default acceptance limit is 20 MiB peak RSS and 0 KiB observed swap.
 The OpenSSL CLI is used by the test fixture.
 
-The prototype supports local authentication, Linux metrics and rankings,
-SQLite recording and range queries, test notifications, and automatic
-metric alerts over HTTPS. It reads service state through the systemd system
-bus when available. It still uses the platform `vcgencmd` utility for firmware
-flags where available. It does not install a system service or migrate
-an existing database automatically. A longer soak and
-application-level security and dependency reviews are still required.
+CPU core counts follow the logical processors visible to Linux. History
+can record up to 128 core series per sample. Firmware flags use the
+platform's `vcgencmd` where available. PiTakt reads service state through the
+systemd system bus. On WSL, it sees the Linux virtual machine's metrics.
+GPU devices are outside the current dashboard.
+
+The installer configures a systemd user service and preserves an existing
+native profile. A fresh install test followed by a longer soak and the
+release security and dependency reviews remain open.

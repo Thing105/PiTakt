@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,37 @@ func TestLANAccessChecksSubnetAndHost(t *testing.T) {
 		if validateLAN(invalid) == nil {
 			t.Errorf("accepted invalid LAN address or mode: %s %s", invalid.LANHost, invalid.LANName)
 		}
+	}
+}
+
+func TestLANHTTPSConfigAndSecureSessionCookie(t *testing.T) {
+	cfg := settings{LANHost: "192.168.10.2", LANName: "pi.example.net", LANTLSCert: "cert.pem", LANTLSKey: "key.pem"}
+	if err := validateLAN(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLANTLS(cfg, t.TempDir()); err == nil {
+		t.Fatal("missing TLS files were accepted")
+	}
+	cfg.LANTLSKey = ""
+	if validateLAN(cfg) == nil {
+		t.Fatal("incomplete TLS settings were accepted")
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	app := &application{}
+	httpResponse := httptest.NewRecorder()
+	app.cookie(httpResponse, req, fixtureSession, 60)
+	req.TLS = &tls.ConnectionState{}
+	httpsResponse := httptest.NewRecorder()
+	app.cookie(httpsResponse, req, fixtureSession, 60)
+	plain, secure := httpResponse.Result().Cookies()[0], httpsResponse.Result().Cookies()[0]
+	if plain.Secure || !secure.Secure || secure.Name != "__Host-"+plain.Name {
+		t.Fatal("session cookie did not reflect the connection security")
+	}
+	app.sessions = map[string]session{digest(fixtureSession): {expiry: time.Now().Add(time.Minute), tls: true}}
+	req.TLS = nil
+	req.AddCookie(plain)
+	if app.authorize(httptest.NewRecorder(), req) {
+		t.Fatal("an HTTPS session was accepted over HTTP")
 	}
 }
 

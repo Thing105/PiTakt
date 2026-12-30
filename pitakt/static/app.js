@@ -70,11 +70,29 @@ function loginView() {
   trail.length = 0;
   byId("dashboard").hidden = byId("sidebar").hidden = byId("logout").hidden = byId("menu").hidden = true;
   byId("signin").hidden = false;
+  byId("remember-login").hidden = true;
+  loadLoginOptions();
   byId("ntfy-feedback").textContent = "";
   byId("ntfy-settings").reset();
   byId("ntfy-fields").disabled=true;
   byId("watch-status").textContent = "";
   document.title = "PiTakt - Sign in";
+}
+
+async function loadLoginOptions() {
+  const generation=epoch;
+  try {
+    const response=await request("login/options");
+    if (!response.ok || generation!==epoch) return;
+    const {certificate:details,remember}=await response.json();
+    if (generation!==epoch || byId("signin").hidden) return;
+    byId("remember-login").hidden=location.protocol!=="https:"||!remember;
+    if (!details || location.protocol!=="http:") return;
+    byId("lan-https-url").href=details.url;
+    byId("lan-certificate-details").textContent=details.name+" · Server certificate expires "+details.expires;
+    byId("lan-fingerprint").textContent=details.fingerprint;
+    byId("lan-enrollment").hidden=false;
+  } catch {}
 }
 
 function title() {
@@ -958,29 +976,46 @@ async function saveNtfySettings(event) {
   }
 }
 
-function renderNotification(state) {
+function renderNotification(state,batch) {
   byId("ntfy-panel").hidden=state==="disabled"||!state;
-  byId("ntfy-test").disabled=sendingTest||state==="pending";
-  byId("ntfy-status").textContent={idle:"Check delivery to the configured topic.",pending:"Sending…",
+  byId("ntfy-test").disabled=byId("ntfy-test-alerts").disabled=sendingTest||state==="pending";
+  const status=byId("ntfy-status");
+  if (batch) {
+    const count=batch.sent+" of "+batch.total+" test alerts";
+    status.textContent=batch.state==="pending"?"Sending test alerts · "+count+" accepted by ntfy…":
+      batch.state==="sent"?count+" accepted by ntfy.":count+" accepted by ntfy. Check the ntfy settings.";
+    return;
+  }
+  status.textContent={idle:"Check delivery to the configured topic.",pending:"Sending…",
     sent:"Test notification sent.",failed:"Delivery failed. Check the ntfy settings."}[state]||"";
 }
 
-async function sendTest() {
+async function sendTest(batch=false) {
+  if (sendingTest) return;
   const generation=epoch;
   const feedback=byId("ntfy-feedback");
   sendingTest=true;
-  byId("ntfy-test").disabled=true;
+  byId("ntfy-test").disabled=byId("ntfy-test-alerts").disabled=true;
   feedback.textContent="";
+  let queued=false;
   try {
-    const result=await request("ntfy/test",{});
+    const result=await request(batch?"ntfy/test-alerts":"ntfy/test",{});
     if (generation!==epoch) return;
     if (result.status===401) loginView();
-    else if (result.status===202) renderNotification("pending");
+    else if (result.status===202) {
+      queued=true;
+      const {total}=await result.json();
+      if (generation===epoch) renderNotification("pending",batch?{state:"pending",sent:0,total}:null);
+    }
     else if (result.status===429) feedback.textContent="Wait 30 seconds between tests.";
+    else if (result.status===422) feedback.textContent="Enable at least one alert and save the rules first.";
     else feedback.textContent="Could not queue a test notification.";
   } catch {
     if (generation===epoch) feedback.textContent="Could not reach PiTakt.";
-  } finally {sendingTest=false;}
+  } finally {
+    sendingTest=false;
+    if (!queued && generation===epoch) byId("ntfy-test").disabled=byId("ntfy-test-alerts").disabled=false;
+  }
 }
 
 async function poll() {
@@ -997,7 +1032,8 @@ async function poll() {
     if (generation!==epoch) return;
     liveInterval=data.interval;
     render({...data.data,alert_thresholds:data.alert_thresholds,package_updates:data.package_updates});
-    renderNotification(data.ntfy_test);
+    byId("ntfy-test-alerts").hidden=data.ntfy_alert_test===undefined;
+    renderNotification(data.ntfy_test,data.ntfy_alert_test);
     const age=Date.now()/1000-data.data.time;
     const status=byId("status");
     status.dataset.state=age>Math.max(10,liveInterval*3)?"stale":"live";
@@ -1043,7 +1079,8 @@ byId("top-count").addEventListener("change",(event)=>{localStorage.setItem("pita
 byId("history-refresh").addEventListener("click",()=>scheduleHistory(true));
 byId("history-range").addEventListener("change",()=>scheduleHistory(true));
 byId("card-range").addEventListener("change",()=>{scheduleHistory(true);queueCharts();});
-byId("ntfy-test").addEventListener("click",sendTest);
+byId("ntfy-test").addEventListener("click",()=>sendTest());
+byId("ntfy-test-alerts").addEventListener("click",()=>sendTest(true));
 byId("ntfy-settings").addEventListener("submit",saveNtfySettings);
 byId("monitor-settings").addEventListener("submit",(event)=>saveSettings(event,false));
 byId("alert-settings").addEventListener("submit",(event)=>saveSettings(event,true));

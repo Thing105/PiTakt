@@ -22,6 +22,10 @@ type settings struct {
 	Host           string
 	LANHost        string `toml:"lan_host"`
 	LANName        string `toml:"lan_name"`
+	LANTLSCert     string `toml:"lan_tls_cert"`
+	LANTLSKey      string `toml:"lan_tls_key"`
+	LANTLSPort     int    `toml:"lan_tls_port"`
+	LANCACert      string `toml:"lan_ca_cert"`
 	Port           int
 	Secure         bool `toml:"secure_cookie"`
 	Mount          string

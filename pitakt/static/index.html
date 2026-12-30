@@ -35,9 +35,21 @@
           <form id="login">
             <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
             <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+              <label id="remember-login" class="check" hidden><input name="remember" type="checkbox"> Keep me signed in for 30 days</label>
             <button class="primary">Sign in</button>
           </form>
           <p id="login-status" class="meta" role="status"></p>
+            <div id="lan-enrollment" hidden>
+              <p><a id="lan-https-url">Open PiTakt over HTTPS</a></p>
+              <details>
+                <summary>View and install the LAN certificate</summary>
+                <p id="lan-certificate-details" class="meta"></p>
+                <p class="meta">Compare the SHA-256 fingerprint with the one shown during setup before installing.</p>
+                <code class="meta" id="lan-fingerprint"></code>
+                <p><a href="/lan-ca.cer" download>Download the CA certificate</a></p>
+                <p class="meta">Open the certificate on your device and follow its certificate trust settings.</p>
+              </details>
+            </div>
         </section>
         <div id="dashboard" hidden>
           <header class="intro">
@@ -164,7 +176,11 @@
               <p id="alerts-status" class="meta" role="status"></p>
             </section>
             <section class="panel settings-panel" id="ntfy-panel" hidden>
-              <div class="section-header"><h2>Test delivery</h2><button type="button" id="ntfy-test">Send test notification</button></div>
+              <div class="section-header"><h2>Test delivery</h2></div>
+              <div class="process-controls">
+                <button type="button" id="ntfy-test">Send test notification</button>
+                <button type="button" id="ntfy-test-alerts" hidden>Test enabled alerts</button>
+              </div>
               <p id="ntfy-status" class="meta" role="status"></p><p id="ntfy-feedback" class="meta" role="status"></p>
             </section>
           </section>
