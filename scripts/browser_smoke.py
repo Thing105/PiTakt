@@ -62,11 +62,17 @@ def main():
         cfg = Config.create(Path(tmp), "operator", "example-smoke-password")
         cfg.data["interval"] = 1
         cfg.data["top"] = 10
+        alert_tests = []
         if args.ntfy:
-            notify_port, delivered = stack.enter_context(local_ntfy())
+            notify_port, delivered = stack.enter_context(
+                local_ntfy(alert_tests=alert_tests)
+            )
             cfg.data["ntfy"].update(
                 enabled=True, server=f"http://127.0.0.1:{notify_port}", topic="test"
             )
+            if args.native_bin:
+                for key, rule in cfg.data["rules"].items():
+                    rule["enabled"] = key in ("cpu", "ram")
         if args.history:
             cfg.data["history"].update(enabled=True, fields=["cpu", "ram"])
             recorder = History(Path(tmp), cfg.data["history"])
@@ -171,6 +177,10 @@ def main():
                     == 1
                 )
                 if args.ntfy:
+                    if args.native_bin:
+                        expect(
+                            page.locator('.metric[data-metric="cpu"] .value')
+                        ).to_have_text(re.compile(r"\d+(?:\.\d+)?%"))
                     page.get_by_role("link", name="Alerts", exact=True).click()
                     if args.native_bin:
                         expect(page.get_by_label("Topic")).to_have_value("test")
@@ -179,11 +189,26 @@ def main():
                         expect(page.locator("#ntfy-config-status")).to_contain_text(
                             "ntfy connection saved."
                         )
-                    page.get_by_role("button", name="Send test notification").click()
-                    assert delivered.wait(5)
-                    expect(page.locator("#ntfy-status")).to_contain_text(
-                        "Test notification sent.", timeout=12_000
-                    )
+                        page.get_by_role("button", name="Test enabled alerts").click()
+                        expect(page.locator("#ntfy-status")).to_contain_text(
+                            "2 of 2 test alerts accepted by ntfy.", timeout=12_000
+                        )
+                        assert len(alert_tests) == 2
+                        for label, message in zip(
+                            ("CPU", "Memory"), alert_tests, strict=True
+                        ):
+                            assert re.fullmatch(
+                                rf"\[TEST\] PiTakt: {label} utilization alert\. Current value: \d+\.\d%\.",
+                                message.decode(),
+                            ), message.decode()
+                    else:
+                        page.get_by_role(
+                            "button", name="Send test notification"
+                        ).click()
+                        assert delivered.wait(5)
+                        expect(page.locator("#ntfy-status")).to_contain_text(
+                            "Test notification sent.", timeout=12_000
+                        )
                     page.get_by_role("link", name="Monitor", exact=True).click()
                 expect(
                     page.get_by_role("heading", name="Top processes")

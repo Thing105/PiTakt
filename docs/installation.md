@@ -1,0 +1,114 @@
+# Install PiTakt
+
+The native preview runs on 64-bit ARM Linux and x86-64 Linux. The installer
+uses Python 3.11 or newer, the venv module, pip and a running systemd user
+manager. On Debian and Raspberry Pi OS, the usual prerequisite packages
+are `python3` and `python3-venv`. Run the installer as the account that will
+run PiTakt.
+
+## Install from a checkout
+
+The source build also needs Go 1.24 or newer. From an authorized checkout:
+
+```sh
+bash scripts/install.sh
+```
+
+This installs PiTakt with pip, starts the user service, and prints the
+dashboard address and next steps. Save the generated `admin` password
+somewhere private. The default local dashboard is
+[127.0.0.1:8765](http://127.0.0.1:8765/monitor).
+
+For a Pi reachable from a phone, pass its private IPv4 address and the DNS
+name that already resolves to it. The address example below is a placeholder.
+
+```sh
+bash scripts/install.sh --lan-host 192.168.1.20 --lan-name mypi.local
+```
+
+The LAN setup page uses HTTP port 8765 and the HTTPS dashboard uses port
+8766. The installer prints the addresses for your configuration. Omit
+`--lan-name` to use the IPv4 address. A DHCP reservation keeps the configured
+address stable. Use `--port` or `--lan-tls-port` to choose other unprivileged ports.
+
+## Install with a built wheel
+
+Go is only needed on the build machine. Use the wheel for the target
+architecture through the same installer:
+
+```sh
+bash scripts/install.sh --wheel /path/to/pitakt_native-VERSION-py3-none-linux_aarch64.whl
+```
+
+The same flag accepts a trusted HTTPS wheel URL. If you have an authorized
+GitHub CLI session and already have a wheel, you can obtain just the script
+from the private repository:
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  'repos/Thing105/PiTakt/contents/scripts/install.sh?ref=develop' > install.sh
+bash install.sh --wheel /path/to/the-wheel.whl
+```
+
+For a system without a systemd user manager, install the wheel into a venv
+and run PiTakt manually:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --no-deps /path/to/the-wheel.whl
+.venv/bin/pitakt-native init
+.venv/bin/pitakt-native serve
+```
+
+## Trust HTTPS on your phone
+
+For a new LAN profile, PiTakt creates a local CA and HTTPS certificate. The
+installer prints the CA's SHA-256 fingerprint. Open the **LAN setup page**
+printed by the installer, expand **View and install the LAN certificate**,
+and compare its fingerprint with the one from the installation terminal.
+Once they match, download the public CA certificate. Keep the private key
+on the server. You can also transfer the public CA file from the Pi over an
+already trusted channel.
+
+1. **iPhone or iPad.** Open the certificate and install the downloaded
+   profile. In **Settings → General → About → Certificate Trust Settings**,
+   enable full trust for the PiTakt CA. [Apple support](https://support.apple.com/en-us/102390)
+2. **Android.** Open **Security and privacy → Encryption and credentials →
+   Install a certificate → CA certificate** and select the downloaded
+   file. The menu names vary by manufacturer. [Google support](https://support.google.com/device-usage-study-help/answer/15713321?co=GENIE.Platform%3DAndroid&hl=en)
+3. Open the HTTPS address printed by the installer. Once the browser
+   verifies the certificate, sign in. The HTTPS login offers **Keep me
+   signed in for 30 days**.
+
+## Service, updates and removal
+
+The installer enables `pitakt-native.service` for the current user.
+If systemd lingering is enabled, the service starts at machine boot before
+login. If the installer cannot enable lingering, it reports login-time
+autostart. An administrator can enable lingering for the PiTakt account.
+On WSL, this applies when the Linux distribution starts.
+
+```sh
+systemctl --user status pitakt-native.service
+journalctl --user -u pitakt-native.service
+```
+
+The default profile is `~/.config/pitakt-native` and the installer puts its
+venv in `~/.local/share/pitakt-native/install`. XDG configuration and data
+paths override these defaults. The profile contains account settings,
+certificates, SQLite history and ntfy settings. Back it up privately before
+reinstalling.
+
+To update an installation managed by this installer, stop and disable the
+user unit, remove its installer-generated unit file, then run the installer
+with the new checkout or wheel. The installer reuses the existing profile.
+Run `systemctl --user daemon-reload` after removing the unit file.
+To do a fresh installation, stop the service and move the profile aside
+before reinstalling. Remove an old, separately provisioned service or
+drop-ins only after reviewing `systemctl --user cat pitakt-native.service`.
+
+For a parallel test install, choose a separate `--instance` and free ports.
+The installer names the service and profile after that instance.
+
+After signing in, use **Settings** for optional SQLite history and **Alerts**
+for [ntfy](ntfy.md).

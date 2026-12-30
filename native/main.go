@@ -35,6 +35,8 @@ const cookieName = "pitakt_session"
 type session struct {
 	expiry, window time.Time
 	requests       int
+	tls            bool
+	remembered     bool
 }
 
 type application struct {
@@ -54,6 +56,7 @@ type application struct {
 	preferences             sync.Mutex
 	discovery               sync.Mutex
 	livePrefs               atomic.Pointer[dashboardSettings]
+	enrollment              *lanEnrollment
 }
 
 func jsonResponse(w http.ResponseWriter, code int, payload any) {
@@ -89,17 +92,27 @@ func input(w http.ResponseWriter, r *http.Request) (map[string]string, bool) {
 	return result, true
 }
 
+func sessionCookieName(r *http.Request) string {
+	if r.TLS != nil {
+		return "__Host-" + cookieName
+	}
+	return cookieName
+}
+
 func token(r *http.Request) string {
-	c, err := r.Cookie(cookieName)
+	c, err := r.Cookie(sessionCookieName(r))
 	if err != nil {
 		return ""
 	}
-	return c.Value
+	if len(c.Value) != 43 {
+		return ""
+	}
+	return digest(c.Value)
 }
 
-func (app *application) cookie(w http.ResponseWriter, token string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", MaxAge: maxAge, HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Secure: app.c.Secure})
+func (app *application) cookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: sessionCookieName(r), Value: token, Path: "/", MaxAge: maxAge, HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, Secure: app.c.Secure || r.TLS != nil})
 }
 
 func (app *application) login(w http.ResponseWriter, r *http.Request) {
@@ -119,21 +132,32 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401)
 		return
 	}
-	for key, s := range app.sessions {
+	remember := body["remember"] == "on"
+	if remember && !(app.c.Secure || r.TLS != nil) {
+		reject(w, 400)
+		return
+	}
+	sessions := maps.Clone(app.sessions)
+	changed := remember
+	for key, s := range sessions {
 		if !now.Before(s.expiry) {
-			delete(app.sessions, key)
+			delete(sessions, key)
+			changed = changed || s.remembered
 		}
 	}
-	delete(app.sessions, token(r))
-	if len(app.sessions) >= 32 {
+	current := token(r)
+	changed = changed || sessions[current].remembered
+	delete(sessions, current)
+	if len(sessions) >= sessionLimit {
 		var oldestKey string
 		var oldest time.Time
-		for key, s := range app.sessions {
+		for key, s := range sessions {
 			if oldest.IsZero() || s.expiry.Before(oldest) {
 				oldest, oldestKey = s.expiry, key
 			}
 		}
-		delete(app.sessions, oldestKey)
+		changed = changed || sessions[oldestKey].remembered
+		delete(sessions, oldestKey)
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -141,9 +165,19 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := base64.RawURLEncoding.EncodeToString(raw)
-	lifetime := app.c.SessionMinutes * 60
-	app.sessions[key] = session{now.Add(time.Duration(lifetime) * time.Second), now, 0}
-	app.cookie(w, key, lifetime)
+	lifetime := time.Duration(app.c.SessionMinutes) * time.Minute
+	maxAge := 0
+	if remember {
+		lifetime = rememberLifetime
+		maxAge = int(lifetime / time.Second)
+	}
+	sessions[digest(key)] = session{expiry: now.Add(lifetime), window: now, tls: r.TLS != nil, remembered: remember}
+	if changed && app.saveRemembered(sessions) != nil {
+		reject(w, 503)
+		return
+	}
+	app.sessions = sessions
+	app.cookie(w, r, key, maxAge)
 	jsonResponse(w, 200, object{"ok": true})
 }
 
@@ -155,6 +189,10 @@ func (app *application) authorize(w http.ResponseWriter, r *http.Request) bool {
 	known, ok := app.sessions[key]
 	if !ok || !now.Before(known.expiry) {
 		delete(app.sessions, key)
+		reject(w, 401)
+		return false
+	}
+	if known.tls != (r.TLS != nil) {
 		reject(w, 401)
 		return false
 	}
@@ -217,7 +255,8 @@ func (app *application) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	app.auth = next
 	clear(app.sessions)
-	app.cookie(w, "", -1)
+	_ = app.saveRemembered(app.sessions)
+	app.cookie(w, r, "", -1)
 	jsonResponse(w, 200, object{"ok": true})
 }
 func (app *application) storeCredentials(next credentials) error {
@@ -247,6 +286,8 @@ func (app *application) handler() http.Handler {
 		})
 	}
 	mux.HandleFunc("POST /api/login", app.login)
+	mux.HandleFunc("GET /api/login/options", app.loginOptions)
+	mux.HandleFunc("GET /lan-ca.cer", app.downloadCA)
 	mux.HandleFunc("GET /api/settings", app.dashboardSettings)
 	mux.HandleFunc("POST /api/settings", app.dashboardSettings)
 	mux.HandleFunc("GET /api/processes", app.processPage)
@@ -262,9 +303,21 @@ func (app *application) handler() http.Handler {
 			return
 		}
 		app.mu.Lock()
-		delete(app.sessions, token(r))
+		key := token(r)
+		if app.sessions[key].remembered {
+			sessions := maps.Clone(app.sessions)
+			delete(sessions, key)
+			if app.saveRemembered(sessions) != nil {
+				app.mu.Unlock()
+				reject(w, 503)
+				return
+			}
+			app.sessions = sessions
+		} else {
+			delete(app.sessions, key)
+		}
 		app.mu.Unlock()
-		app.cookie(w, "", -1)
+		app.cookie(w, r, "", -1)
 		jsonResponse(w, 200, object{"ok": true})
 	})
 	mux.HandleFunc("GET /api/live", func(w http.ResponseWriter, r *http.Request) {
@@ -277,9 +330,14 @@ func (app *application) handler() http.Handler {
 			return
 		}
 		state := "disabled"
+		var alertTest *testDelivery
 		publisher := app.ntfy.Load()
 		if publisher != nil && publisher.notifier != nil {
-			state = publisher.notifier.status()
+			report := publisher.notifier.status()
+			state = report.State
+			if report.Total > 0 {
+				alertTest = &report
+			}
 		}
 		interval := app.c.Interval
 		automatic, configuredRules := app.c.Ntfy.Automatic, app.c.Rules
@@ -287,7 +345,7 @@ func (app *application) handler() http.Handler {
 			interval = preferences.Interval
 			automatic, configuredRules = preferences.Automatic, preferences.Rules
 		}
-		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "package_updates": app.updates.Load()}
+		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "ntfy_alert_test": alertTest, "package_updates": app.updates.Load()}
 		if state != "disabled" && automatic {
 			limits := make(map[string]int, len(configuredRules))
 			for key, rule := range configuredRules {
@@ -337,6 +395,7 @@ func (app *application) handler() http.Handler {
 	mux.HandleFunc("GET /api/ntfy/settings", app.ntfySettings)
 	mux.HandleFunc("POST /api/ntfy/settings", app.ntfySettings)
 	mux.HandleFunc("POST /api/ntfy/test", app.testNotification)
+	mux.HandleFunc("POST /api/ntfy/test-alerts", app.testNotification)
 	slots := make(chan struct{}, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
@@ -367,30 +426,37 @@ func run() error {
 	}
 	dir := flag.String("data-dir", defaultDir, "Directory containing PiTakt settings and credentials")
 	assets := flag.String("assets-dir", os.Getenv("PITAKT_ASSETS_DIR"), "Directory with PiTakt dashboard files")
+	lanHost := flag.String("lan-host", "", "Private IPv4 address for HTTPS setup during init")
+	lanName := flag.String("lan-name", "", "Optional DNS hostname for HTTPS setup during init")
+	lanTLSPort := flag.Int("lan-tls-port", 8766, "LAN HTTPS port for setup during init")
+	setupPort := flag.Int("port", 8765, "Dashboard port for setup during init")
 	args := os.Args[1:]
 	action := "serve"
-	if len(args) > 0 && (args[0] == "init" || args[0] == "serve") {
+	if len(args) > 0 && (args[0] == "init" || args[0] == "serve" || args[0] == "info") {
 		action, args = args[0], args[1:]
 	}
 	if err := flag.CommandLine.Parse(args); err != nil {
 		return err
 	}
-	if flag.NArg() == 1 && (flag.Arg(0) == "init" || flag.Arg(0) == "serve") {
+	if flag.NArg() == 1 && (flag.Arg(0) == "init" || flag.Arg(0) == "serve" || flag.Arg(0) == "info") {
 		action = flag.Arg(0)
 	} else if flag.NArg() != 0 {
-		return errors.New("usage: pitakt-native [init|serve] [--data-dir directory]")
+		return errors.New("usage: pitakt-native [init|serve|info] [--data-dir directory]")
 	}
 	if *dir == "" {
-		return errors.New("usage: pitakt-native [init|serve] [--data-dir directory]")
+		return errors.New("usage: pitakt-native [init|serve|info] [--data-dir directory]")
 	}
 	if action == "init" {
-		return initialize(*dir, os.Stdout)
+		return initialize(*dir, os.Stdout, settings{LANHost: *lanHost, LANName: *lanName, LANTLSPort: *lanTLSPort, Port: *setupPort})
+	}
+	if action == "info" {
+		return installationInfo(*dir, os.Stdout)
 	}
 	if *assets == "" {
 		return errors.New("pass --assets-dir when running an unpackaged build")
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(7 * 1024 * 1024)
+		debug.SetMemoryLimit(10 * 1024 * 1024)
 	}
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(50)
@@ -403,31 +469,61 @@ func run() error {
 	defer cancel()
 	app := &application{c: c, auth: auth, dir: *dir, assets: *assets, serverCtx: ctx,
 		sessions: make(map[string]session), historySlot: make(chan struct{}, 1)}
+	app.loadRemembered()
 	handler := app.handler()
 	port := strconv.Itoa(c.Port)
 	newServer := func(handler http.Handler) *http.Server {
 		return &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 6 * time.Second,
 			WriteTimeout: 6 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 	}
-	server := newServer(handler)
-	listener, err := net.Listen("tcp", net.JoinHostPort(c.Host, port))
-	if err != nil {
+	type binding struct {
+		server   *http.Server
+		listener net.Listener
+	}
+	var bindings []binding
+	bind := func(server *http.Server, network, host, port string) error {
+		listener, err := net.Listen(network, net.JoinHostPort(host, port))
+		if err == nil {
+			bindings = append(bindings, binding{server, listener})
+		}
 		return err
 	}
-	defer listener.Close()
-	var lanServer *http.Server
-	var lanListener net.Listener
+	defer func() {
+		for _, b := range bindings {
+			b.listener.Close()
+		}
+	}()
+	if err := bind(newServer(handler), "tcp", c.Host, port); err != nil {
+		return err
+	}
 	if c.LANHost != "" {
 		subnet, err := lanPrefix(netip.MustParseAddr(c.LANHost))
 		if err != nil {
 			return err
 		}
-		lanListener, err = net.Listen("tcp4", net.JoinHostPort(c.LANHost, port))
+		tlsConfig, err := loadLANTLS(c, *dir)
 		if err != nil {
 			return err
 		}
-		defer lanListener.Close()
-		lanServer = newServer(lanHandler(c.LANHost, c.LANName, port, subnet, handler))
+		app.enrollment, err = loadLANEnrollment(c, *dir, tlsConfig)
+		if err != nil {
+			return err
+		}
+		lanServer := newServer(lanHandler(c.LANHost, c.LANName, port, subnet, handler))
+		if c.LANTLSPort == 0 {
+			lanServer.TLSConfig = tlsConfig
+		}
+		if err := bind(lanServer, "tcp4", c.LANHost, port); err != nil {
+			return err
+		}
+		if c.LANTLSPort != 0 {
+			tlsPort := strconv.Itoa(c.LANTLSPort)
+			secure := newServer(lanHandler(c.LANHost, c.LANName, tlsPort, subnet, handler))
+			secure.TLSConfig = tlsConfig
+			if err := bind(secure, "tcp4", c.LANHost, tlsPort); err != nil {
+				return err
+			}
+		}
 	}
 	if c.History.Enabled {
 		app.history, err = openHistory(c, *dir)
@@ -491,10 +587,15 @@ func run() error {
 			}
 		}
 	}()
-	serveErr := make(chan error, 2)
-	go func() { serveErr <- server.Serve(listener) }()
-	if lanServer != nil {
-		go func() { serveErr <- lanServer.Serve(lanListener) }()
+	serveErr := make(chan error, len(bindings))
+	for _, b := range bindings {
+		go func() {
+			if b.server.TLSConfig != nil {
+				serveErr <- b.server.ServeTLS(b.listener, "", "")
+			} else {
+				serveErr <- b.server.Serve(b.listener)
+			}
+		}()
 	}
 	select {
 	case err = <-serveErr:
@@ -503,9 +604,8 @@ func run() error {
 	cancel()
 	shutdown, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	_ = server.Shutdown(shutdown)
-	if lanServer != nil {
-		_ = lanServer.Shutdown(shutdown)
+	for _, b := range bindings {
+		_ = b.server.Shutdown(shutdown)
 	}
 	<-done
 	if os.Getenv("PITAKT_RESOURCE_DIAGNOSTICS") == "1" {

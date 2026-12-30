@@ -18,8 +18,11 @@ dist/
 *.log
 *.key
 *.pem
+*.cer
 credentials*
 ntfy-token*
+ntfy-settings.json
+remembered-sessions.json
 local/
 .pitakt/
 
@@ -28,6 +31,7 @@ AGENTS.md
 AGENTS.override.md
 .agents/
 .codex/
+.codex-attachments/
 .ai/
 CLAUDE.md
 GEMINI.md

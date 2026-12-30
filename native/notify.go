@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,32 +13,96 @@ import (
 )
 
 const testMessage = "This is a test notification from PiTakt."
+const testAlertInterval = 3 * time.Second
 
 var labels = map[string]string{"temperature": "CPU temperature warning", "critical": "Critical CPU temperature",
 	"cpu": "CPU utilization", "ram": "Memory utilization", "swap": "Swap utilization", "disk": "Storage utilization",
 	"voltage": "Undervoltage", "throttle": "Firmware throttling"}
 
+var alertOrder = [...]string{"cpu", "ram", "disk", "swap", "temperature", "critical", "voltage", "throttle"}
+
+func enabledAlertKeys(configured map[string]rule) []string {
+	var keys []string
+	for _, key := range alertOrder {
+		if configured[key].Enabled {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func alertValue(s *reading, key string) *float64 {
+	if s == nil {
+		return nil
+	}
+	switch key {
+	case "critical":
+		key = "temperature"
+	case "swap":
+		if s.body["swap_total"] == uint64(0) {
+			return nil
+		}
+	case "voltage", "throttle":
+		if flag, ok := s.body[key].(bool); ok {
+			if flag {
+				return fp(1)
+			}
+			return fp(0)
+		}
+		return nil
+	}
+	return s.values[key]
+}
+
+func alertMessage(key string, sample *reading, value *float64, recovery bool) string {
+	current := "unavailable"
+	switch {
+	case key == "swap" && sample != nil && sample.body["swap_total"] == uint64(0):
+		current = "swap disabled"
+	case value == nil:
+	case key == "voltage" || key == "throttle":
+		current = "clear"
+		if *value != 0 {
+			current = "detected"
+		}
+	case key == "temperature" || key == "critical":
+		current = fmt.Sprintf("%.1f °C", *value)
+	default:
+		current = fmt.Sprintf("%.1f%%", *value)
+	}
+	state := "alert"
+	if recovery {
+		state = "cleared"
+	}
+	return fmt.Sprintf("PiTakt: %s %s. Current value: %s.", labels[key], state, current)
+}
+
+type testDelivery struct {
+	State string `json:"state"`
+	Total int    `json:"total"`
+	Sent  int    `json:"sent"`
+}
+
 type delivery struct {
-	label    string
 	accepted bool
 }
 type job struct {
 	delivery *delivery
+	message  string
 	recovery bool
 }
 type notification struct {
 	c      ntfySettings
 	token  string
 	mu     sync.Mutex
-	state  string
-	next   time.Time
+	test   testDelivery
 	jobs   chan job
 	client *http.Client
 	ctx    context.Context
 }
 
 func openNotifier(ctx context.Context, c ntfySettings, token string) *notification {
-	n := &notification{c: c, token: token, state: "idle", jobs: make(chan job, 8), ctx: ctx}
+	n := &notification{c: c, token: token, test: testDelivery{State: "idle"}, jobs: make(chan job, 8), ctx: ctx}
 	n.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	go n.work()
@@ -50,37 +115,71 @@ func (n *notification) work() {
 		case <-n.ctx.Done():
 			return
 		case j := <-n.jobs:
-			if j.delivery == nil {
-				sent := n.post(testMessage)
-				n.mu.Lock()
-				n.state = "failed"
-				if sent {
-					n.state = "sent"
-				}
-				n.mu.Unlock()
-			} else if !j.recovery {
-				j.delivery.accepted = n.post("PiTakt: " + j.delivery.label + " alert.")
+			if !j.recovery {
+				j.delivery.accepted = n.post(n.ctx, j.message)
 			} else if j.delivery.accepted {
-				n.post("PiTakt: " + j.delivery.label + " cleared.")
+				n.post(n.ctx, j.message)
 			}
 		}
 	}
 }
-func (n *notification) status() string { n.mu.Lock(); defer n.mu.Unlock(); return n.state }
-func (n *notification) submitTest() bool {
+func (n *notification) status() testDelivery {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	now := time.Now()
-	if now.Before(n.next) || n.state == "pending" {
+	return n.test
+}
+
+func (n *notification) submitTest(keys []string, latest func() *reading) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.test.State == "pending" {
 		return false
 	}
-	select {
-	case n.jobs <- job{}:
-		n.next = now.Add(30 * time.Second)
-		n.state = "pending"
-		return true
-	default:
-		return false
+	n.test = testDelivery{State: "pending", Total: len(keys)}
+	go n.runTest(keys, latest)
+	return true
+}
+
+func (n *notification) runTest(keys []string, latest func() *reading) {
+	ctx, cancel := context.WithTimeout(n.ctx, 75*time.Second)
+	defer cancel()
+	if len(keys) == 0 {
+		n.finishTest(n.post(ctx, testMessage))
+		return
+	}
+	sent := 0
+	for index, key := range keys {
+		if index > 0 {
+			timer := time.NewTimer(testAlertInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				n.finishTest(false)
+				return
+			case <-timer.C:
+			}
+		}
+		sample := latest()
+		message := "[TEST] " + alertMessage(key, sample, alertValue(sample, key), false)
+		if n.post(ctx, message) {
+			n.mu.Lock()
+			sent++
+			n.test.Sent = sent
+			n.mu.Unlock()
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	n.finishTest(sent == len(keys))
+}
+
+func (n *notification) finishTest(success bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.test.State = "failed"
+	if success {
+		n.test.State = "sent"
 	}
 }
 func (n *notification) submit(j job) bool {
@@ -91,9 +190,9 @@ func (n *notification) submit(j job) bool {
 		return false
 	}
 }
-func (n *notification) post(message string) bool {
+func (n *notification) post(ctx context.Context, message string) bool {
 	for attempt := 0; attempt <= n.c.Retries; attempt++ {
-		req, err := http.NewRequestWithContext(n.ctx, "POST", strings.TrimRight(n.c.Server, "/")+"/"+n.c.Topic, strings.NewReader(message))
+		req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(n.c.Server, "/")+"/"+n.c.Topic, strings.NewReader(message))
 		if err != nil {
 			return false
 		}
@@ -123,7 +222,7 @@ func (n *notification) post(message string) bool {
 		}
 		timer := time.NewTimer(time.Second << attempt)
 		select {
-		case <-n.ctx.Done():
+		case <-ctx.Done():
 			timer.Stop()
 			return false
 		case <-timer.C:
@@ -142,26 +241,11 @@ type rules struct{ state map[string]*ruleState }
 
 func (r *rules) apply(c settings, n *notification, s reading) {
 	for key, rule := range c.Rules {
-		label, ok := labels[key]
+		_, ok := labels[key]
 		if !ok || !rule.Enabled {
 			continue
 		}
-		field := key
-		if field == "critical" {
-			field = "temperature"
-		}
-		val := s.values[field]
-		if key == "swap" && s.body["swap_total"] == uint64(0) {
-			val = nil
-		}
-		if key == "voltage" || key == "throttle" {
-			if flag, ok := s.body[key].(bool); ok {
-				val = fp(0)
-				if flag {
-					*val = 1
-				}
-			}
-		}
+		val := alertValue(&s, key)
 		state := r.state[key]
 		if state == nil {
 			state = &ruleState{}
@@ -179,7 +263,7 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 		if state.open {
 			if *val < threshold && *val <= threshold-float64(rule.Hysteresis) {
 				if c.Ntfy.Recovery && state.event != nil {
-					n.submit(job{state.event, true})
+					n.submit(job{delivery: state.event, message: alertMessage(key, &s, val, true), recovery: true})
 				}
 				state.open = false
 				state.event = nil
@@ -197,8 +281,8 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 			!state.last.IsZero() && s.now.Sub(state.last) < time.Duration(rule.Cooldown)*time.Second {
 			continue
 		}
-		event := &delivery{label: label}
-		if n.submit(job{delivery: event}) {
+		event := &delivery{}
+		if n.submit(job{delivery: event, message: alertMessage(key, &s, val, false)}) {
 			state.event = event
 		}
 		state.open = true

@@ -21,11 +21,12 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from pitakt.config import FIELDS, Config, save
 from pitakt.history import MAX_PAGES, MAX_POINTS, History
+from pitakt.linux_metrics import CLOCK_TICKS, parse_task_stat
 from pitakt.ntfy import TEST_MESSAGE
 
 
 @contextmanager
-def local_ntfy(tls_dir=None, token="", alarm_received=None):
+def local_ntfy(tls_dir=None, token="", alarm_received=None, alert_tests=None):
     received = Event()
 
     class Receiver(BaseHTTPRequestHandler):
@@ -38,9 +39,11 @@ def local_ntfy(tls_dir=None, token="", alarm_received=None):
                 return
             if body == TEST_MESSAGE:
                 received.set()
-            elif (
+            elif alert_tests is not None and body.startswith(b"[TEST] PiTakt: "):
+                alert_tests.append(body)
+            elif alarm_received is not None and (
                 body == b"PiTakt: Memory utilization alert."
-                and alarm_received is not None
+                or body.startswith(b"PiTakt: Memory utilization alert. Current value: ")
             ):
                 alarm_received.set()
             else:
@@ -110,6 +113,13 @@ def enforce_budget(peak_rss, peak_swap, max_rss_mib):
             f"Resource budget exceeded: {peak_rss} KiB peak RSS / {peak_swap} KiB swap "
             f"(limit {max_rss_mib * 1024} KiB RSS / 0 KiB swap)"
         )
+
+
+def proc_cpu_ticks(pid):
+    task = parse_task_stat(Path(f"/proc/{pid}/stat").read_text())
+    if task is None:
+        raise RuntimeError("Could not read PiTakt CPU ticks")
+    return task[1]
 
 
 def seed_history(root, config, days):
@@ -330,6 +340,7 @@ def main():
                 )
 
             start = time.monotonic()
+            start_cpu = proc_cpu_ticks(child.pid)
             next_ntfy = start + 35
             test_count = 0
             if args.ntfy:
@@ -338,7 +349,7 @@ def main():
             next_poll = start
             next_archive = start
             peak_rss = peak_swap = 0
-            long_points = 0
+            long_points = live_cores = recorded_cores = 0
             while time.monotonic() - start < args.seconds:
                 if args.repeat_ntfy and time.monotonic() >= next_ntfy:
                     send_test()
@@ -346,6 +357,7 @@ def main():
                     test_count += 1
                 if time.monotonic() >= next_poll:
                     live = get("live")["data"]
+                    live_cores = max(live_cores, len(live.get("cores", ())))
                     if args.all_modules:
                         assert live["top"]["threads"]
                         assert live["services"]["systemd-journald.service"] == "active"
@@ -356,6 +368,13 @@ def main():
                     assert history["enabled"] == (not args.live_only)
                     if args.dashboard_load:
                         assert get("processes?page=1&sort=cpu")["rows"]
+                        recorded_cores = max(
+                            recorded_cores,
+                            max(
+                                (len(row[1]) for row in history.get("cores", ())),
+                                default=0,
+                            ),
+                        )
                     if args.seed_days or args.near_capacity:
                         window = "30d" if args.near_capacity else "7d"
                         long_points = len(
@@ -368,6 +387,8 @@ def main():
                 peak_swap = max(peak_swap, swap)
                 time.sleep(0.25)
 
+            elapsed = time.monotonic() - start
+            cpu_seconds = (proc_cpu_ticks(child.pid) - start_cpu) / CLOCK_TICKS
             if args.live_only:
                 assert not (root / "history.sqlite").exists()
                 total = points = db_size = 0
@@ -393,6 +414,8 @@ def main():
                 )
             print(
                 f"{args.seconds} s: {peak_rss / 1024:.2f} MiB peak RSS, {peak_swap} KiB swap, "
+                f"{100 * cpu_seconds / elapsed:.2f}% CPU (one logical CPU = 100%), "
+                f"{live_cores} live and {recorded_cores} recorded cores, "
                 f"{points} new rows, {total} total rows, {long_points} long-range points, "
                 f"{db_size} bytes on disk, {test_count} delivered test notifications"
             )

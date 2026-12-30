@@ -29,6 +29,8 @@ type history struct {
 
 var windows = map[string]int64{"1h": 3600, "24h": 86400, "7d": 604800, "30d": 2592000}
 
+const maxRecordedCores = 128
+
 func openHistory(c settings, dir string) (*history, error) {
 	path, err := filepath.Abs(filepath.Join(dir, "history.sqlite"))
 	if err != nil {
@@ -66,7 +68,7 @@ func (h *history) sample(r reading) {
 		}
 		p := point{unix: r.now.Unix()}
 		if h.cores {
-			p.cores = r.cores[:min(32, len(r.cores))]
+			p.cores = r.cores[:min(maxRecordedCores, len(r.cores))]
 		}
 		for i, field := range fields {
 			for _, enabled := range h.fields {
@@ -159,25 +161,23 @@ func (h *history) queryCores(ctx context.Context, window string) ([][]any, error
 	end := time.Now().Unix()
 	span := min(windows[window], int64(h.timeToKeep/time.Second))
 	start, width := end-span+1, (span+359)/360
-	stmt, err := h.db.PrepareContext(ctx, "SELECT ts, readings FROM core_samples WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1")
+	result, err := h.db.QueryContext(ctx, `SELECT ts, readings FROM core_samples
+		WHERE ts IN (SELECT MAX(ts) FROM core_samples WHERE ts BETWEEN ? AND ? GROUP BY (ts - ?) / ?)
+		ORDER BY ts`, start, end, start, width)
 	if err != nil {
 		return nil, err
 	}
-	defer stmt.Close()
+	defer result.Close()
 	rows := make([][]any, 0, 360)
-	for first := start; first <= end; first += width {
+	for result.Next() {
 		var ts int64
 		var values json.RawMessage
-		err = stmt.QueryRowContext(ctx, first, min(first+width-1, end)).Scan(&ts, &values)
-		if err == sql.ErrNoRows {
-			continue
-		}
-		if err != nil {
+		if err := result.Scan(&ts, &values); err != nil {
 			return nil, err
 		}
 		rows = append(rows, []any{ts, values})
 	}
-	return rows, nil
+	return rows, result.Err()
 }
 
 func (h *history) query(ctx context.Context, window string) (object, error) {
@@ -189,42 +189,38 @@ func (h *history) query(ctx context.Context, window string) (object, error) {
 	for _, f := range h.fields {
 		columns = append(columns, "avg("+f+")")
 	}
-	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
 	selection := "max(ts)"
 	if len(columns) > 0 {
 		selection += "," + strings.Join(columns, ",")
 	}
-	stmt, err := tx.PrepareContext(ctx, "SELECT "+selection+" FROM samples WHERE ts BETWEEN ? AND ?")
+	result, err := h.db.QueryContext(ctx, "SELECT "+selection+
+		" FROM samples WHERE ts BETWEEN ? AND ? GROUP BY (ts - ?) / ? ORDER BY max(ts)", start, end, start, width)
 	if err != nil {
 		return nil, err
 	}
-	defer stmt.Close()
+	defer result.Close()
 	rows := make([][]any, 0, 360)
-	var stamp sql.NullInt64
+	var stamp int64
 	values := make([]sql.NullFloat64, len(h.fields))
 	dest := []any{&stamp}
 	for i := range values {
 		dest = append(dest, &values[i])
 	}
-	for first := start; first <= end; first += width {
-		if err = stmt.QueryRowContext(ctx, first, min(first+width-1, end)).Scan(dest...); err != nil {
+	for result.Next() {
+		if err = result.Scan(dest...); err != nil {
 			return nil, err
 		}
-		if !stamp.Valid {
-			continue
-		}
 		row := make([]any, len(dest))
-		row[0] = stamp.Int64
+		row[0] = stamp
 		for i, v := range values {
 			if v.Valid {
 				row[i+1] = v.Float64
 			}
 		}
 		rows = append(rows, row)
+	}
+	if err := result.Err(); err != nil {
+		return nil, err
 	}
 	return object{"enabled": true, "fields": h.fields, "rows": rows, "start": start, "end": end, "bucket_seconds": width, "interval": int(h.interval / time.Second)}, nil
 }
