@@ -61,3 +61,148 @@ and committed the pending batch after SIGTERM.
 
 Reproduce this test with
 `python scripts/history_smoke.py --seconds 125 --near-capacity --verify-shutdown`.
+
+## 0.3 ntfy transport on Raspberry Pi 4
+
+The bench used a nearly full SQLite history, five-second polling and a
+temporary ntfy receiver on the Pi. No traffic went to a public ntfy server.
+Each run lasted 70 seconds. The HTTPS receiver required a temporary access
+token and used a local CA trusted only by the benchmark process.
+
+| Transport or experimental setup | Peak RSS |
+| --- | ---: |
+| Loopback HTTP without a token | 29.17 MiB |
+| HTTPS with a full CA bundle | 31.84 MiB |
+| HTTPS with the hashed CA directory | 30.96 MiB |
+| Hashed CA directory and one HTTP worker | 30.67 MiB |
+| Hashed CA directory and `MALLOC_ARENA_MAX=1` | 30.02 MiB |
+| Hashed CA directory with a smaller SQLite read cache and one malloc arena | 30.03 MiB |
+| Hashed CA directory with one malloc arena and a 16 KiB trim threshold | 29.98 MiB |
+| Same allocator tuning, 125-second repeat | 30.09 MiB |
+
+The first three measurements use RSS sampling. The remaining cases use the Linux
+kernel RSS high-water mark to account for brief allocations. The branch keeps
+two HTTP workers and does not override the system allocator settings.
+The smaller SQLite cache produced no useful memory saving and was reverted.
+Authenticated HTTPS delivery worked. The combined history and HTTPS workload
+still exceeds 30 MiB with the default allocator settings. The tuned result
+was close to the limit and the longer repeat exceeded it. The tuning is not a
+reliable way to meet the target and is not applied in PiTakt.
+
+Run `python scripts/history_smoke.py --seconds 70 --near-capacity --ntfy-tls`
+to repeat the HTTPS test. The test needs the OpenSSL command-line tool to
+create a temporary certificate.
+
+### Automatic delivery
+
+The local HTTPS receiver accepted both an automatic RAM alert and a manual
+test notification. The near-capacity history workload with the standard
+allocator reached 31.00 MiB in a 70-second run. A 95-second run using one malloc
+arena and 16 KiB trim and mmap thresholds reached 30.00 MiB RSS and 0 KiB
+process swap. It still failed the strict below-30-MiB check. PiTakt does not
+apply those allocator settings.
+
+To repeat with the standard allocator, run
+`python scripts/history_smoke.py --seconds 70 --near-capacity --ntfy-tls --automatic`.
+
+## Current acceptance target
+
+The resource test now defaults to at most 20 MiB peak process RSS and 0 KiB
+observed process swap. It uses Linux `VmHWM` for RSS and samples `VmSwap` every
+250 milliseconds. It reports a failed check without changing the running
+service or the machine's swap settings. Use `--max-rss-mib 30` to compare
+against the older 30 MiB criterion.
+
+On the Raspberry Pi 4, the authenticated live-only case used **26.54 MiB peak
+RSS and 0 KiB observed process swap** over 25 seconds with history and ntfy
+disabled. It created no database. Reproduce the baseline with
+`python scripts/history_smoke.py --live-only --seconds 25`.
+
+A separate cumulative import probe used the same Python 3.13.5 environment.
+It did not start a listener, make requests or perform a TLS handshake.
+
+| Last import group | Cumulative peak RSS |
+| --- | ---: |
+| Python startup | 7.66 MiB |
+| psutil and Waitress | 13.88 MiB |
+| JSON, cookies and URL query parsing | 14.12 MiB |
+| SQLite and SSL | 18.56 MiB |
+| Bottle | 24.64 MiB |
+
+Import order changes which group first loads shared modules. This order
+isolates a useful web-layer candidate for further profiling. Full application
+workloads must still validate any replacement.
+
+### Slimmer Python runtime on the Pi
+
+The fixed WSGI routes replace Bottle. The Linux collector reads procfs, sysfs
+and route netlink directly, which removes psutil from the runtime. Neither
+change alters the browser assets. The kernel measurements agreed with psutil
+on the test Pi for CPU utilization, core count, RAM, swap, storage and interface
+addresses.
+
+| Workload | Duration | Peak process RSS | Observed process swap |
+| --- | ---: | ---: | ---: |
+| Live only, Bottle removed | 20 s | 22.82 MiB | 0 KiB |
+| Live only, native Linux reads, threads and one systemd service | 20 s | 21.92 MiB | 0 KiB |
+| Near-capacity history, threads and one systemd service | 65 s | 24.33 MiB | 0 KiB |
+| Near-capacity history, threads, one systemd service and HTTPS alerts | 70 s | 28.12 MiB | 0 KiB |
+
+These are per-process high-water marks. Brief subprocesses used for firmware
+or systemd queries are outside these numbers. The fully enabled test checked
+an automatic alert and a manual test notification against a local verified TLS
+receiver. Every Python workload above still exceeds the current 20 MiB gate.
+
+A separate temporary executable on the same Pi reached 5.59 MiB after writing
+and querying 55,000 in-memory SQLite rows and 10.39 MiB after also loading
+the system TLS trust store. Observed swap was zero. This lower-bound probe
+had no HTTP server, monitoring loop or TLS handshake. It justifies measuring
+a compiled backend next without promising a production memory figure.
+
+### Compiled backend prototype on Pi ARM64
+
+The Go prototype served the same dashboard and authenticated APIs. The
+final test used a near-capacity SQLite database, process and thread rankings,
+an active systemd service, Pi firmware metrics, HTTPS with certificate
+verification and a test token, and an automatic RAM rule. It polled every
+five seconds, checked repeated HTTPS test deliveries and verified that a
+normal SIGTERM stop flushed pending history.
+
+| Prototype run | Duration | Peak process RSS | Observed process swap |
+| --- | ---: | ---: | ---: |
+| First build | 70 s | 15.20 MiB | 0 KiB |
+| Repeated tests before replacing systemctl | 125 s | 15.36 MiB | 0 KiB |
+| Direct systemd D-Bus, repeated HTTPS tests | 125 s | 15.86 MiB | 0 KiB |
+
+The final run completed four test deliveries and the automatic alert against
+an isolated HTTPS receiver. Its history held 55,948 rows and used 7.96 MiB of
+disk space before shutdown. The 20 MiB process gate passed with 4.14 MiB
+of headroom. It applied no system-wide swap or memory settings.
+
+A separate small native wrapper measured 7.95 MiB peak RSS for `systemctl`
+and 0.98 MiB for `vcgencmd` on this Pi. Direct D-Bus removes `systemctl` from
+the prototype. The main process RSS numbers exclude the short firmware
+helper. The helper measurement comes from a separate run. See
+[prototype build and test commands](../native/README.md).
+
+### Dashboard preview with one-second live sampling
+
+A 70-second ARM64 check kept the normal service untouched and used a
+temporary instance. It polled live metrics every second and refreshed archived
+chart data and the process list every five seconds. The test enabled threads,
+one systemd service, per-core SQLite history at five seconds, a near-capacity
+history database, automatic alarms and two verified local HTTPS test
+notifications. The Go process reached **15.88 MiB peak RSS and 0 KiB observed
+process swap**. This was an acceptance smoke test. The first-release soak
+test remains pending.
+
+### Installed wheel smoke checks
+
+The local preview wheels were installed offline into fresh virtual
+environments on AMD64 Linux and the ARM64 Raspberry Pi. Both checks ran setup,
+confirmed that a second setup preserved credentials, loaded the packaged
+dashboard, signed in and read live metrics with history and ntfy disabled.
+The installed launcher used `exec`, leaving only the native server process.
+The installed live-only server reached 13.58 MiB peak RSS on AMD64 and
+12.33 MiB on the Pi, with 0 KiB observed process swap on both. These were short
+installation checks. The first-release soak test remains pending.

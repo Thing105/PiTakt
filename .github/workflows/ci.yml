@@ -30,4 +30,29 @@ jobs:
         if: matrix.runner == 'ubuntu-24.04'
         run: |
           python scripts/browser_smoke.py --quick
-          python scripts/browser_smoke.py --quick --history
+          python scripts/browser_smoke.py --quick --history --ntfy
+  native-prototype:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - run: go test ./...
+      - run: go vet ./...
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/pitakt-linux-arm64 .
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/pitakt-linux-amd64 .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install and start the native wheel offline
+        working-directory: .
+        run: |
+          python scripts/build_native_wheel.py --arch amd64 --binary /tmp/pitakt-linux-amd64
+          python -m venv .native-build/wheel-test
+          .native-build/wheel-test/bin/python -m pip install --no-index --no-deps .native-build/*linux_x86_64.whl
+          python scripts/smoke_native_install.py --command "$PWD/.native-build/wheel-test/bin/pitakt-native"

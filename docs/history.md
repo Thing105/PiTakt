@@ -35,7 +35,7 @@ retention removes old rows. The live endpoint remains independent.
 To verify resource use on Linux, run `python scripts/history_smoke.py` from the
 source checkout in an environment with the runtime dependencies installed. It
 runs a separate localhost instance and checks recording, query responses,
-peak RSS below 30 MiB and zero process swap during the test.
+peak RSS at or below 20 MiB and zero observed process swap during the test.
 To exercise the storage cap, request 30-day history against a database
 preloaded near the size limit and check SIGTERM flushing with
 `python scripts/history_smoke.py --seconds 125 --near-capacity --verify-shutdown`.

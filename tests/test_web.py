@@ -30,6 +30,31 @@ def test_session_and_csrf(tmp_path):
     client.get("/api/live", status=401)
 
 
+def test_fixed_routes_and_body_limits(tmp_path):
+    cfg = Config.create(tmp_path, "operator", PASSWORD)
+    client = Client(create_app(cfg, lambda: {"cpu": 22.5}))
+    head = client.head("/assets/app.css")
+    assert not head.body
+    assert int(head.headers["Content-Length"]) > 0
+    assert client.get("/assets/app.css").content_type == "text/css"
+    client.get("/assets/config.toml", status=404)
+    assert client.get("/api/login", status=405).headers["Allow"] == "POST"
+    client.post(
+        "/api/login",
+        b"{bad",
+        content_type="application/json",
+        headers=HEADERS,
+        status=400,
+    )
+    client.post(
+        "/api/login",
+        b"x" * 4097,
+        content_type="application/json",
+        headers=HEADERS,
+        status=400,
+    )
+
+
 def test_password_change_invalidates_session(tmp_path):
     cfg = Config.create(tmp_path, "operator", PASSWORD)
     client = Client(create_app(cfg, lambda: None))

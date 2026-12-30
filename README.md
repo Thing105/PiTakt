@@ -59,13 +59,19 @@ dashboard loads history when you open the section, change the range or select
 **Refresh**. The line leaves gaps where no measurements were available.
 A range longer than the configured retention shows only the retained period.
 
-Notifications and systemd installation are tracked in the [roadmap](ROADMAP.md).
+The 0.3 development branch adds optional [ntfy test notifications and automatic
+alerts](docs/ntfy.md). Process summaries, systemd alerts and native service
+installation are tracked in the [roadmap](ROADMAP.md).
 
 ## Development
+
+The [compiled backend prototype](native/README.md) serves the same dashboard.
+It is available as a local preview wheel for Linux ARM64 and AMD64. The Python
+installation remains the documented deployment path.
 
 See [architecture](docs/architecture.md), [contributing](CONTRIBUTING.md) and
 [security](SECURITY.md). See the [development measurements](docs/performance.md)
 for the initial WSL results.
 
 PiTakt uses the [MIT license](LICENSE). Runtime dependencies use their own
-licenses: psutil (BSD-3-Clause), Bottle (MIT), Waitress (ZPL-2.1) and tomli-w (MIT).
+licenses: Waitress (ZPL-2.1) and tomli-w (MIT).

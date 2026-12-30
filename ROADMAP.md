@@ -8,6 +8,15 @@
 | 0.4 | systemd status, threads, native installer and profiling | Verified installs, service transitions and Raspberry Pi measurements |
 | 1.0 | Release preparation | Pi ARM64 and Linux AMD64 validation, security review, operating docs and owner approval |
 
+The current Raspberry Pi performance gate is at most 20 MiB peak process RSS
+and 0 KiB observed process swap. The live-only build exceeds that RSS budget.
+Profile and reduce the web runtime before assuming history or ntfy tuning can
+close the gap. Recheck idle, dashboard and combined workloads after each change.
+
+Run the extended Raspberry Pi soak test during preparation for the first
+release. Before then, use short isolated install, compatibility and resource
+tests so development can continue without changing the existing deployment.
+
 ## 0.1 implementation plan
 
 1. Verify sampler output on Linux. Check CPU deltas, process churn and unavailable sensors. Reports identify unsupported measurements.
@@ -25,3 +34,12 @@ History, alerts and advanced service integration follow as separate slices.
 2. Add the history chart with the four time ranges and states for missing or
    disabled data. Verify desktop and mobile layouts against the recorder.
 3. Check sustained recording, database size and retention using a longer run.
+
+## 0.3 implementation slices
+
+1. Connect the optional ntfy transport and protected test notification. Verify
+   retry limits, the credential path and the Pi memory budget with history on.
+2. Connect threshold rules with duration, hysteresis, cooldown and recovery.
+   Simulate metrics, outages and skipped samples in automated tests.
+3. Add optional process summaries with privacy checks and finish configuration
+   documentation and combined resource testing.

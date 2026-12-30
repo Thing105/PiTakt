@@ -3,73 +3,174 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PiTakt · System monitor</title>
+  <title>PiTakt - Monitor</title>
+  <link rel="icon" type="image/png" href="/assets/pitakt-icon.png">
   <link rel="stylesheet" href="/assets/app.css">
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
-  <header class="bar">
-    <div class="brand"><span class="mark" aria-hidden="true">▥</span><strong>PiTakt</strong><span class="tagline">System monitor</span></div>
-    <div class="tools"><button id="theme" type="button">Theme</button><button id="logout" type="button" hidden>Sign out</button></div>
-  </header>
-  <main>
-    <section id="signin" class="panel login" hidden>
-      <h1>Sign in</h1>
-      <form id="login">
-        <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
-        <button class="primary">Sign in</button>
-      </form>
-      <p id="login-status" role="status"></p>
-    </section>
-    <div id="dashboard" hidden>
-      <section class="intro">
-        <div><h1>System overview</h1><p id="host">Waiting for system data…</p></div>
-        <div id="status" class="status" role="status">Connecting…</div>
-      </section>
-      <div class="cards" id="cards"></div>
-      <div class="split">
-        <section class="panel">
-          <h2>CPU cores</h2>
-          <div class="cores" id="cores"></div>
-        </section>
-        <section class="panel">
-          <h2>System details</h2>
-          <dl id="details"></dl>
-        </section>
-      </div>
-      <section class="panel" id="network" hidden><h2>Network interfaces</h2><div id="interfaces"></div></section>
-      <details class="panel" id="history">
-        <summary>History</summary>
-        <div class="history-controls" id="history-controls" hidden>
-          <label>Metric <select id="history-metric"></select></label>
-          <label>Range <select id="history-range">
-            <option value="1h">1 hour</option>
-            <option value="24h">24 hours</option>
-            <option value="7d">7 days</option>
-            <option value="30d">30 days</option>
-          </select></label>
-          <button type="button" id="history-refresh">Refresh</button>
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" hidden>
+      <a href="/monitor" class="brand" data-view="monitor"><img class="brand-mark" src="/assets/pitakt-icon.png" alt="" width="42" height="42"><strong>PiTakt</strong></a>
+      <nav id="navigation" aria-label="Main navigation">
+        <a href="/monitor" data-view="monitor"><span class="icon monitor" aria-hidden="true"></span>Monitor</a>
+        <a href="/history" data-view="history"><span class="icon history" aria-hidden="true"></span>History</a>
+        <a href="/processes" data-view="processes"><span class="icon processes" aria-hidden="true"></span>Processes</a>
+        <a href="/alerts" data-view="alerts"><span class="icon alerts" aria-hidden="true"></span>Alerts</a>
+        <a href="/settings" data-view="settings"><span class="icon settings" aria-hidden="true"></span>Settings</a>
+      </nav>
+      <div class="sidebar-foot"><span class="signal" aria-hidden="true"></span>Local monitoring</div>
+    </aside>
+    <div class="surface">
+      <header class="bar">
+        <div class="bar-start">
+          <button type="button" class="menu-button" id="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" hidden><span class="icon menu" aria-hidden="true"></span></button>
+          <div class="breadcrumb"><img class="header-mark" src="/assets/pitakt-icon.png" alt="" width="32" height="32"><strong>PiTakt</strong><span aria-hidden="true">/</span><span id="module">Monitor</span></div>
         </div>
-        <p id="history-status" class="meta history-status" role="status"></p>
-        <canvas id="history-chart" role="img" aria-label="Recorded metrics over time" hidden>
-          See the history summary for the latest, lowest and highest values.
-        </canvas>
-      </details>
-      <section class="panel" id="processes" hidden>
-        <div class="section-header"><h2>Top processes</h2><label>Rank by <select id="ranking"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="threads" hidden>Threads</option></select></label></div>
-        <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory / TID</th></tr></thead><tbody id="tasks"></tbody></table></div>
-      </section>
-      <details class="panel">
-        <summary>Account settings</summary>
-        <form id="password">
-          <label>Current password<input name="current" type="password" autocomplete="current-password" required maxlength="256"></label>
-          <label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
-          <button class="primary">Change password</button>
-        </form>
-        <p id="password-status" role="status"></p>
-      </details>
+        <div class="tools"><button id="theme" type="button">Dark mode</button><button id="logout" type="button" hidden>Sign out</button></div>
+      </header>
+      <main>
+        <section id="signin" class="panel login" hidden>
+          <h1>Sign in</h1>
+          <form id="login">
+            <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
+            <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+            <button class="primary">Sign in</button>
+          </form>
+          <p id="login-status" class="meta" role="status"></p>
+        </section>
+        <div id="dashboard" hidden>
+          <header class="intro">
+            <div><h1 id="hostname">Connecting…</h1><p id="host"></p></div>
+            <span id="status" class="status" role="status">Connecting…</span>
+          </header>
+          <section id="view-monitor">
+            <div class="section-header overview-header">
+              <h2>System overview</h2>
+              <label>Card charts <select id="card-range">
+                <option value="live">Live</option><option value="1h">Last hour</option>
+                <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
+              </select></label>
+            </div>
+            <div class="cards" id="cards"></div>
+            <div class="split">
+              <section class="panel" id="core-panel"></section>
+              <section class="panel"><h2><span class="icon monitor" aria-hidden="true"></span>System details</h2><dl id="details"></dl></section>
+            </div>
+            <div class="split network-services">
+              <section class="panel" id="network" hidden><h2><span class="icon network" aria-hidden="true"></span>Network interfaces</h2><div id="interfaces"></div></section>
+              <section class="panel" id="services-panel" hidden>
+                <div class="section-header"><h2><span class="icon services" aria-hidden="true"></span>Services</h2><a href="/processes" data-view="processes">Manage</a></div>
+                <div id="services"></div>
+              </section>
+            </div>
+            <section class="panel" id="processes">
+              <h2><span class="icon processes" aria-hidden="true"></span>Top processes</h2>
+              <div class="section-header process-controls">
+                <label>Rank by <select id="ranking"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="threads" hidden>Threads</option></select></label>
+                <label>Show <select id="top-count"><option value="5">Top 5</option><option value="10">Top 10</option></select></label>
+                <a href="/processes" data-view="processes">All processes</a>
+              </div>
+              <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory / TID</th></tr></thead><tbody id="tasks"></tbody></table></div>
+            </section>
+          </section>
+          <section id="view-history" hidden>
+            <section class="panel" id="history">
+              <div class="section-header"><h2><span class="icon history" aria-hidden="true"></span>Recorded history</h2><button type="button" id="history-refresh">Refresh</button></div>
+              <div class="history-controls" id="history-controls" hidden>
+                <label>Range <select id="history-range">
+                  <option value="1h">1 hour</option><option value="24h">24 hours</option>
+                  <option value="7d">7 days</option><option value="30d">30 days</option>
+                </select></label>
+              </div>
+              <p id="history-status" class="meta history-status" role="status"></p>
+              <div id="history-charts"></div>
+            </section>
+          </section>
+          <section id="view-processes" hidden>
+            <section class="panel">
+              <div class="section-header"><h2><span class="icon processes" aria-hidden="true"></span>Processes</h2><span class="meta" id="process-total" role="status"></span></div>
+              <form id="watch-service" class="process-controls">
+                <label>Running systemd service <select id="service-choice" disabled></select></label>
+                <button id="service-watch" disabled>Watch</button>
+                <button id="service-refresh" type="button">Refresh services</button>
+              </form>
+              <p id="watch-status" class="meta" role="status"></p>
+              <div class="process-controls"><label>Find a process <input id="process-search" type="search" maxlength="80" placeholder="Name or PID"></label>
+                <label>Sort by <select id="process-sort"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="pid">PID</option></select></label></div>
+              <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Service</th></tr></thead><tbody id="process-list"></tbody></table></div>
+              <div class="pagination"><button id="prev-page" type="button">Previous</button><span id="process-page" class="meta"></span><button id="next-page" type="button">Next</button></div>
+            </section>
+          </section>
+          <section id="view-settings" hidden>
+            <section class="panel settings-panel">
+              <h2>Sampling and history</h2>
+              <form id="monitor-settings">
+                <p id="settings-unavailable" class="meta" role="status"></p>
+                <fieldset id="monitor-fields">
+                  <label>Live sample interval <select name="interval">
+                    <option value="1">1 second</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30">30 seconds</option><option value="60">60 seconds</option>
+                  </select></label>
+                  <label class="check"><input name="history_enabled" type="checkbox"> Save measurements to SQLite</label>
+                  <label>Recorded sample interval <input name="history_interval" type="number" min="5" max="86400" required></label>
+                  <label>Retention in days <input name="retention" type="number" min="1" max="365" required></label>
+                  <div class="metric-checks" id="recorded-fields" aria-label="Recorded metrics"></div>
+                  <label class="check"><input name="record_cores" type="checkbox"> Record individual CPU cores</label>
+                  <label>Watched systemd services <textarea name="services" rows="3" maxlength="3000"></textarea></label>
+                  <p class="meta">Enter one unit per line. Sampling and service changes apply immediately. Restart PiTakt to apply recording changes. SQLite records at most once every 5 seconds.</p>
+                  <button class="primary" type="submit">Save settings</button>
+                </fieldset>
+              </form>
+              <p id="settings-status" class="meta" role="status"></p>
+            </section>
+            <section class="panel settings-panel">
+              <h2>Account settings</h2>
+              <form id="password">
+                <label>Current password<input name="current" type="password" autocomplete="current-password" required maxlength="256"></label>
+                <label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
+                <button class="primary">Change password</button>
+              </form>
+              <p id="password-status" class="meta" role="status"></p>
+            </section>
+          </section>
+          <section id="view-alerts" hidden>
+            <section class="panel settings-panel">
+              <h2><span class="icon alerts" aria-hidden="true"></span>ntfy connection</h2>
+              <form id="ntfy-settings">
+                <fieldset id="ntfy-fields" disabled>
+                  <label class="check"><input name="enabled" type="checkbox"> Enable ntfy</label>
+                  <label>Server URL<input name="server" type="url" placeholder="https://ntfy.sh" maxlength="1024" required></label>
+                  <label>Topic<input name="topic" maxlength="64" pattern="[A-Za-z0-9_\-]+"></label>
+                  <label>Default priority <select name="priority"><option value="1">1 · Minimum</option><option value="2">2 · Low</option><option value="3">3 · Default</option><option value="4">4 · High</option><option value="5">5 · Maximum</option></select></label>
+                  <label>Delivery retries <input name="retries" type="number" min="0" max="3" required></label>
+                  <label>Access token<input name="token" type="password" maxlength="256" autocomplete="new-password" aria-describedby="ntfy-token-status"></label>
+                  <p class="meta" id="ntfy-token-status"></p>
+                  <label class="check"><input name="clear_token" type="checkbox"> Remove saved access token</label>
+                  <button class="primary" type="submit">Save connection</button>
+                </fieldset>
+              </form>
+              <p class="meta" id="ntfy-config-status" role="status"></p>
+            </section>
+            <section class="panel settings-panel">
+              <h2><span class="icon alerts" aria-hidden="true"></span>Alert rules</h2>
+              <form id="alert-settings">
+                <fieldset id="alert-fields">
+                  <label class="check"><input name="automatic" type="checkbox"> Send automatic alerts</label>
+                  <label class="check"><input name="recovery" type="checkbox"> Send recovery messages</label>
+                  <div id="alert-rules" class="rule-list"></div>
+                  <button class="primary" type="submit">Save rules</button>
+                </fieldset>
+              </form>
+              <p id="alerts-status" class="meta" role="status"></p>
+            </section>
+            <section class="panel settings-panel" id="ntfy-panel" hidden>
+              <div class="section-header"><h2>Test delivery</h2><button type="button" id="ntfy-test">Send test notification</button></div>
+              <p id="ntfy-status" class="meta" role="status"></p><p id="ntfy-feedback" class="meta" role="status"></p>
+            </section>
+          </section>
+        </div>
+      </main>
     </div>
-  </main>
+  </div>
 </body>
 </html>
