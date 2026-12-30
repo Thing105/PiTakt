@@ -12,3 +12,9 @@ threads = false
 services = true
 network = true
 firmware = true
+
+[history]
+enabled = false
+interval = 60
+days = 7
+fields = ["cpu", "temperature", "ram", "swap", "disk"]

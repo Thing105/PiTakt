@@ -13,12 +13,13 @@ STATIC = Path(__file__).with_name("static")
 COOKIE = "pitakt_session"
 
 
-def create_app(config, snapshot):
+def create_app(config, snapshot, history=None):
     app = Bottle()
     lock = threading.RLock()
     sessions = {}
     next_login = 0.0
     next_password = 0.0
+    history_query = threading.Lock()
 
     @app.hook("after_request")
     def harden():
@@ -116,6 +117,25 @@ def create_app(config, snapshot):
         if data is None:
             raise HTTPError(503)
         return {"interval": config.data["interval"], "data": data}
+
+    @app.get("/api/history")
+    def historical():
+        authenticate()
+        duration = request.query.get("range", "1h")
+        if duration not in ("1h", "24h", "7d", "30d"):
+            raise HTTPError(400)
+        if history is None:
+            return {"enabled": False, "fields": [], "rows": []}
+        from sqlite3 import Error
+
+        if not history_query.acquire(blocking=False):
+            raise HTTPError(429)
+        try:
+            return history.query(duration)
+        except (OSError, Error):
+            raise HTTPError(503) from None
+        finally:
+            history_query.release()
 
     @app.post("/api/logout")
     def logout():

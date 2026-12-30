@@ -39,7 +39,7 @@ DEFAULTS = {
     "modules": dict(
         processes=True, threads=False, services=True, network=True, firmware=True
     ),
-    "history": dict(enabled=True, interval=60, days=7, fields=list(FIELDS[:5])),
+    "history": dict(enabled=False, interval=60, days=7, fields=list(FIELDS[:5])),
     "ntfy": dict(
         enabled=False,
         server="https://ntfy.sh",
@@ -194,7 +194,7 @@ class Config:
                 {
                     k: v
                     for k, v in DEFAULTS.items()
-                    if k not in ("history", "ntfy", "rules", "services")
+                    if k not in ("ntfy", "rules", "services")
                 },
             )
         save(path / "credentials.toml", dict(username=username, hash=digest, token=""))

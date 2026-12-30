@@ -4,6 +4,7 @@ import argparse
 import getpass
 import logging
 import os
+import signal
 import threading
 import time
 from pathlib import Path
@@ -48,6 +49,11 @@ def main():
         )
 
     collector = Collector()
+    history = None
+    if cfg.data["history"]["enabled"]:
+        from .history import History
+
+        history = History(args.data_dir, cfg.data["history"])
     snapshot = None
     stop = threading.Event()
 
@@ -59,13 +65,20 @@ def main():
                 snapshot = collector.sample(cfg.data)
             except (OSError, ValueError):
                 logging.warning("System sample unavailable.")
+            else:
+                if history is not None:
+                    history.sample(snapshot, start)
             stop.wait(max(0.1, cfg.data["interval"] - (time.monotonic() - start)))
 
+    def terminate(_signal, _frame):
+        raise KeyboardInterrupt
+
     worker = threading.Thread(target=sample, name="pitakt-sampler", daemon=True)
-    worker.start()
+    previous_handler = signal.signal(signal.SIGTERM, terminate)
     try:
+        worker.start()
         serve(
-            create_app(cfg, lambda: snapshot),
+            create_app(cfg, lambda: snapshot, history),
             host=cfg.data["host"],
             port=cfg.data["port"],
             threads=2,
@@ -76,9 +89,15 @@ def main():
             expose_tracebacks=False,
             ident="PiTakt",
         )
+    except KeyboardInterrupt:
+        pass
     finally:
         stop.set()
-        worker.join(timeout=3)
+        if worker.ident is not None:
+            worker.join(timeout=3)
+        if history is not None and not worker.is_alive():
+            history.flush(int(time.time()))
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
 if __name__ == "__main__":

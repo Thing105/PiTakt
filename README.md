@@ -1,7 +1,7 @@
 # PiTakt
 
 PiTakt is a lightweight, single-host monitoring dashboard for Raspberry Pi and
-other Linux systems. Version 0.1 is in development. It provides live CPU, memory,
+other Linux systems. The current development branch provides live CPU, memory,
 storage and network metrics, process rankings and local password authentication.
 
 ## Install from source
@@ -36,8 +36,30 @@ listener on loopback. Account settings in the dashboard support changing the
 password. Changing the password or restarting PiTakt ends current sessions.
 
 Process CPU percentages use one logical CPU as 100%. Rates need two samples.
-Hardware reporting depends on the platform and permissions. History,
-notifications and systemd installation are tracked in the [roadmap](ROADMAP.md).
+Hardware reporting depends on the platform and permissions.
+
+## Optional history (0.2 development)
+
+Set `enabled = true` in the `[history]` section of `config.toml` and restart
+PiTakt. The example configuration shows the full section. The default is off.
+`interval` controls how often a point is selected from the live samples (60
+seconds by default). Keep it at least as large as the live interval. `days`
+defaults to seven days. The selectable fields are `cpu`, `temperature`, `ram`,
+`swap`, `disk`, `download` and `upload`. Network rates use bytes per second.
+
+The recorder stores the first point and batches later writes. A normal stop
+flushes pending samples. An unexpected shutdown may lose the current batch.
+With recording disabled, PiTakt leaves
+existing history on disk and does not open it. Retention and the SQLite size
+limit can remove old points. See the [history documentation](docs/history.md)
+for the authenticated API and storage behavior.
+
+Open **History** in the dashboard and select a metric and time range. The
+dashboard loads history when you open the section, change the range or select
+**Refresh**. The line leaves gaps where no measurements were available.
+A range longer than the configured retention shows only the retained period.
+
+Notifications and systemd installation are tracked in the [roadmap](ROADMAP.md).
 
 ## Development
 

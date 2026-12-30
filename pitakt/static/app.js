@@ -10,6 +10,17 @@ let sample;
 let nextPoll;
 let updating = false;
 let sessionGeneration = 0;
+const historyPanel = byId("history");
+const historyCanvas = byId("history-chart");
+const historyStatus = byId("history-status");
+const historyMetric = byId("history-metric");
+const historyRange = byId("history-range");
+const metricLabels = {
+  cpu: "CPU", temperature: "Temperature", ram: "Memory", swap: "Swap",
+  disk: "Storage", download: "Download", upload: "Upload",
+};
+let historyData;
+let historyRequest = 0;
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -28,6 +39,7 @@ theme.addEventListener("click", () => {
   const mode = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   localStorage.setItem("pitakt-theme", mode);
   applyTheme(mode);
+  drawHistory();
 });
 
 async function request(path, data) {
@@ -44,6 +56,11 @@ function showLogin() {
   sessionGeneration++;
   clearTimeout(nextPoll);
   sample = undefined;
+  historyData = undefined;
+  historyPanel.open = false;
+  historyCanvas.hidden = true;
+  byId("history-controls").hidden = true;
+  historyStatus.textContent = "";
   dashboard.hidden = true;
   byId("logout").hidden = true;
   signIn.hidden = false;
@@ -69,6 +86,114 @@ function units(value) {
 const pct = (value) => value == null ? "—" : value.toFixed(1) + "%";
 const speed = (value) => value == null ? "—" : units(value) + "/s";
 const state = (value) => ({true: "Detected", false: "Clear"})[value] ?? "Unavailable";
+
+function historyValue(metric, value) {
+  if (metric === "temperature") return value.toFixed(1) + " °C";
+  if (metric === "download" || metric === "upload") return speed(value);
+  return pct(value);
+}
+
+function drawHistory() {
+  if (!historyData || !historyPanel.open || dashboard.hidden) return;
+  const {start, end, rows, fields, bucket_seconds: bucket} = historyData;
+  const metric = historyMetric.value;
+  const column = fields.indexOf(metric) + 1;
+  const points = column ? rows.filter((row) => Number.isFinite(row[column])) : [];
+  historyCanvas.hidden = !points.length;
+  if (!points.length) {
+    historyStatus.textContent = "No recorded values for this metric and range.";
+    return;
+  }
+  const values = points.map((row) => row[column]);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const format = (value) => historyValue(metric, value);
+  historyStatus.textContent = "Latest " + format(values.at(-1)) + " · Min " + format(low) +
+    " · Max " + format(high) + " · " + points.length + " points";
+  historyCanvas.setAttribute("aria-label", metricLabels[metric] + " history over " +
+    historyRange.selectedOptions[0].textContent);
+
+  const width = historyCanvas.clientWidth;
+  const height = historyCanvas.clientHeight;
+  if (!width || !height) return;
+  const density = Math.min(devicePixelRatio || 1, 2);
+  historyCanvas.width = Math.round(width * density);
+  historyCanvas.height = Math.round(height * density);
+  const ctx = historyCanvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(density, density);
+  const styles = getComputedStyle(historyCanvas);
+  const left = 73, right = width - 8, top = 12, bottom = height - 31;
+  const lower = ["cpu", "ram", "swap", "disk"].includes(metric) ? 0 : low;
+  const upper = ["cpu", "ram", "swap", "disk"].includes(metric) ? 100 : Math.max(high, lower + 1);
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.fillStyle = styles.getPropertyValue("--muted");
+  ctx.strokeStyle = styles.getPropertyValue("--line");
+  for (let step = 0; step < 3; step++) {
+    const ratio = step / 2;
+    const y = top + (bottom - top) * ratio;
+    ctx.beginPath();
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+    ctx.stroke();
+    ctx.fillText(format(upper - (upper - lower) * ratio), 0, y + 4, left - 5);
+  }
+  const stamp = new Intl.DateTimeFormat(undefined, historyRange.value === "1h" ?
+    {hour: "2-digit", minute: "2-digit"} : {month: "short", day: "numeric"});
+  ctx.fillText(stamp.format(start * 1000), left, height - 7);
+  ctx.textAlign = "right";
+  ctx.fillText(stamp.format(end * 1000), right, height - 7);
+  ctx.strokeStyle = ctx.fillStyle = styles.getPropertyValue("--accent");
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  let previous = -2;
+  for (const point of points) {
+    const x = left + (right - left) * (point[0] - start) / Math.max(1, end - start);
+    const y = bottom - (bottom - top) * (point[column] - lower) / (upper - lower);
+    const index = Math.floor((point[0] - start) / bucket);
+    if (index === previous + 1) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+    ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+    previous = index;
+  }
+  ctx.stroke();
+}
+
+async function loadHistory() {
+  const id = ++historyRequest;
+  const generation = sessionGeneration;
+  const isCurrent = () => id === historyRequest && generation === sessionGeneration && historyPanel.open;
+  historyData = undefined;
+  historyCanvas.hidden = true;
+  historyStatus.textContent = "Loading history…";
+  try {
+    const result = await request("history?range=" + encodeURIComponent(historyRange.value));
+    if (!isCurrent()) return;
+    if (result.status === 401) {
+      showLogin();
+      return;
+    }
+    if (!result.ok) throw new Error("History unavailable");
+    const payload = await result.json();
+    if (!isCurrent()) return;
+    byId("history-controls").hidden = !payload.enabled;
+    if (!payload.enabled) {
+      historyStatus.textContent = "History recording is off. Enable it in config.toml and restart PiTakt.";
+      return;
+    }
+    const selected = historyMetric.value;
+    historyMetric.replaceChildren(...payload.fields.map((field) => {
+      const option = node("option", metricLabels[field]);
+      option.value = field;
+      return option;
+    }));
+    if (payload.fields.includes(selected)) historyMetric.value = selected;
+    historyData = payload;
+    drawHistory();
+  } catch {
+    if (isCurrent()) historyStatus.textContent = "History is temporarily unavailable.";
+  }
+}
 
 function meter(value, label) {
   const progress = node("progress");
@@ -212,6 +337,13 @@ byId("logout").addEventListener("click", async () => {
   }
 });
 ranking.addEventListener("change", renderTasks);
+historyPanel.addEventListener("toggle", () => {
+  if (historyPanel.open) loadHistory();
+});
+historyMetric.addEventListener("change", drawHistory);
+historyRange.addEventListener("change", loadHistory);
+byId("history-refresh").addEventListener("click", loadHistory);
+new ResizeObserver(drawHistory).observe(historyPanel);
 document.addEventListener("visibilitychange", () => {
   clearTimeout(nextPoll);
   if (!document.hidden && signIn.hidden) poll();
