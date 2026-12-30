@@ -39,6 +39,23 @@
         </section>
       </div>
       <section class="panel" id="network" hidden><h2>Network interfaces</h2><div id="interfaces"></div></section>
+      <details class="panel" id="history">
+        <summary>History</summary>
+        <div class="history-controls" id="history-controls" hidden>
+          <label>Metric <select id="history-metric"></select></label>
+          <label>Range <select id="history-range">
+            <option value="1h">1 hour</option>
+            <option value="24h">24 hours</option>
+            <option value="7d">7 days</option>
+            <option value="30d">30 days</option>
+          </select></label>
+          <button type="button" id="history-refresh">Refresh</button>
+        </div>
+        <p id="history-status" class="meta history-status" role="status"></p>
+        <canvas id="history-chart" role="img" aria-label="Recorded metrics over time" hidden>
+          See the history summary for the latest, lowest and highest values.
+        </canvas>
+      </details>
       <section class="panel" id="processes" hidden>
         <div class="section-header"><h2>Top processes</h2><label>Rank by <select id="ranking"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="threads" hidden>Threads</option></select></label></div>
         <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory / TID</th></tr></thead><tbody id="tasks"></tbody></table></div>

@@ -16,3 +16,12 @@
 4. Verify native virtual-environment installation and package assets. Measure idle and visible dashboard CPU/RSS. Use CI for regression checks and record hardware limitations.
 
 History, alerts and advanced service integration follow as separate slices.
+
+## 0.2 implementation slices
+
+1. Connect the optional SQLite recorder and authenticated range queries. Check
+   the disabled path, retained samples, batching and database errors. Measure
+   the peak RSS and process swap on the Raspberry Pi with recording and polling.
+2. Add the history chart with the four time ranges and states for missing or
+   disabled data. Verify desktop and mobile layouts against the recorder.
+3. Check sustained recording, database size and retention using a longer run.
