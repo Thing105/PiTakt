@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PiTakt · System monitor</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">▥</span><strong>PiTakt</strong><span class="tagline">System monitor</span></div>
+    <div class="tools"><button id="theme" type="button">Theme</button><button id="logout" type="button" hidden>Sign out</button></div>
+  </header>
+  <main>
+    <section id="signin" class="panel login" hidden>
+      <h1>Sign in</h1>
+      <form id="login">
+        <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+        <button class="primary">Sign in</button>
+      </form>
+      <p id="login-status" role="status"></p>
+    </section>
+    <div id="dashboard" hidden>
+      <section class="intro">
+        <div><h1>System overview</h1><p id="host">Waiting for system data…</p></div>
+        <div id="status" class="status" role="status">Connecting…</div>
+      </section>
+      <div class="cards" id="cards"></div>
+      <div class="split">
+        <section class="panel">
+          <h2>CPU cores</h2>
+          <div class="cores" id="cores"></div>
+        </section>
+        <section class="panel">
+          <h2>System details</h2>
+          <dl id="details"></dl>
+        </section>
+      </div>
+      <section class="panel" id="network" hidden><h2>Network interfaces</h2><div id="interfaces"></div></section>
+      <section class="panel" id="processes" hidden>
+        <div class="section-header"><h2>Top processes</h2><label>Rank by <select id="ranking"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="threads" hidden>Threads</option></select></label></div>
+        <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory / TID</th></tr></thead><tbody id="tasks"></tbody></table></div>
+      </section>
+      <details class="panel">
+        <summary>Account settings</summary>
+        <form id="password">
+          <label>Current password<input name="current" type="password" autocomplete="current-password" required maxlength="256"></label>
+          <label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
+          <button class="primary">Change password</button>
+        </form>
+        <p id="password-status" role="status"></p>
+      </details>
+    </div>
+  </main>
+</body>
+</html>

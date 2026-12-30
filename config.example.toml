@@ -1,0 +1,14 @@
+host = "127.0.0.1"
+port = 8765
+secure_cookie = false
+mount = "/"
+interval = 5
+session_minutes = 60
+top = 5
+
+[modules]
+processes = true
+threads = false
+services = true
+network = true
+firmware = true
