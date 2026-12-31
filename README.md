@@ -1,49 +1,58 @@
 # PiTakt
 
-PiTakt is a lightweight, single-host monitoring dashboard for Raspberry Pi and
-other Linux systems. Version 0.1 is in development. It provides live CPU, memory,
-storage and network metrics, process rankings and local password authentication.
+PiTakt is a lightweight monitoring dashboard for Raspberry Pi and other Linux
+systems. It shows live CPU, temperatures, memory, storage, network interfaces,
+processes and systemd services. It records configurable SQLite history locally
+and can send alerts and recoveries through ntfy or a custom HTTP API.
 
-## Install from source
+## Quick install
 
-Use a regular Linux account with Python 3.11 or newer and the Python venv
-module installed. From the project directory:
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install .
-.venv/bin/pitakt init --username admin
-.venv/bin/pitakt serve
-```
-
-Open [the local dashboard](http://127.0.0.1:8765). PiTakt binds to loopback by
-default. For a remote machine, use an SSH tunnel or an HTTPS reverse proxy.
+On 64-bit Raspberry Pi OS or another ARM64 or x86-64 Linux system, open a
+terminal with `curl` and a systemd user session. Run as the account that will
+run PiTakt:
 
 ```sh
-ssh -N -L 8765:127.0.0.1:8765 user@linux-host
+curl -fsSLo pitakt-install.sh https://github.com/Thing105/PiTakt/releases/latest/download/install.sh && bash pitakt-install.sh --release
 ```
 
-Configuration and the password hash live under `~/.config/pitakt/` by default.
-Pass `--data-dir /absolute/path` before the command to use another directory.
-Edit `config.toml` and restart to apply changes. See
-[`config.example.toml`](config.example.toml) for active settings. Store the data
-directory privately and exclude it from version control.
+The installer selects and verifies the release wheel, installs it with pip
+in a private environment, and offers to install missing system packages on
+APT-based systems. Setup asks which LAN address, hostname, username and
+password to use. It enables autostart and prints the address and HTTPS
+setup steps.
 
-For HTTPS, configure the proxy to forward the origin root to the loopback
-listener and set `secure_cookie = true`. The app serves HTTP directly, so
-enable this setting only when accessing it over HTTPS. Keep the upstream
-listener on loopback. Account settings in the dashboard support changing the
-password. Changing the password or restarting PiTakt ends current sessions.
+To update, run the same command with `--update` after `--release`. Your
+account, configuration, certificates and history stay in your profile.
+See the [installation guide](docs/installation.md) for source builds,
+offline installation and trusting HTTPS on iPhone or Android.
 
-Process CPU percentages use one logical CPU as 100%. Rates need two samples.
-Hardware reporting depends on the platform and permissions. History,
-notifications and systemd installation are tracked in the [roadmap](ROADMAP.md).
+## Measured resource use
 
-## Development
+Measured on a **Raspberry Pi 4 Model B with 1 GiB RAM**, running
+ARM64 Debian 13.
 
-See [architecture](docs/architecture.md), [contributing](CONTRIBUTING.md) and
-[security](SECURITY.md). See the [development measurements](docs/performance.md)
-for the initial WSL results.
+| Workload | CPU (one core) | Peak process RSS | Process swap |
+| --- | ---: | ---: | ---: |
+| 120 seconds, no dashboard client | 0.53% | 14.70 MiB | 0 KiB |
+| Five minutes, concurrent HTTPS, charts, JSON exports and synthetic alerts | 54.66% | 19.32 MiB | 0 KiB |
 
-PiTakt uses the [MIT license](LICENSE). Runtime dependencies use their own
-licenses: psutil (BSD-3-Clause), Bottle (MIT), Waitress (ZPL-2.1) and tomli-w (MIT).
+Standby used five-second sampling, one-minute SQLite recording and seven
+watched services. The combined workload used one-second sampling,
+five-second recording and 16 watched services. See the
+[benchmark methods and results](docs/performance.md).
+
+## Hardware and development
+
+Live CPU graphs follow the logical processors visible to Linux. SQLite can
+record up to 128 per-core series. Platform-specific sensors and systemd
+information depend on the host. Optional GPU and graphics memory panels
+use compatible Linux DRM counters. See the [measured workloads](docs/performance.md)
+for Pi and WSL results.
+
+See [history](docs/history.md), [ntfy alerts](docs/ntfy.md), the
+[native backend guide](native/README.md), [architecture](docs/architecture.md),
+and [security](SECURITY.md). The Python backend remains available for source
+development and compatibility tests.
+
+PiTakt uses the [MIT license](LICENSE). Wheels carry the notices for their
+bundled Go dependencies. The Python backend also uses Waitress and tomli-w.

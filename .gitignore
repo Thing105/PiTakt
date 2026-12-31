@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.native-build/
 *.egg-info/
 build/
 dist/
@@ -17,8 +18,11 @@ dist/
 *.log
 *.key
 *.pem
+*.cer
 credentials*
 ntfy-token*
+ntfy-settings.json
+remembered-sessions.json
 local/
 .pitakt/
 
@@ -27,6 +31,7 @@ AGENTS.md
 AGENTS.override.md
 .agents/
 .codex/
+.codex-attachments/
 .ai/
 CLAUDE.md
 GEMINI.md

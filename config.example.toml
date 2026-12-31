@@ -12,3 +12,25 @@ threads = false
 services = true
 network = true
 firmware = true
+
+[history]
+enabled = false
+interval = 60
+days = 7
+fields = ["cpu", "temperature", "ram", "swap", "disk"]
+
+[ntfy]
+enabled = false
+automatic = false
+server = "https://ntfy.sh"
+topic = ""
+priority = 3
+retries = 2
+recovery = true
+
+[rules.cpu]
+enabled = true
+threshold = 90
+duration = 60
+hysteresis = 3
+cooldown = 900

@@ -4,13 +4,14 @@ import argparse
 import getpass
 import logging
 import os
+import signal
 import threading
 import time
 from pathlib import Path
 
 from waitress import serve
 
-from .config import Config
+from .config import Config, valid_token
 from .metrics import Collector
 from .web import create_app
 
@@ -24,6 +25,9 @@ def main():
     init = commands.add_parser("init")
     init.add_argument("--username", default="admin")
     commands.add_parser("serve")
+    commands.add_parser(
+        "ntfy-token", help="Set or clear the private ntfy access token."
+    )
     args = parser.parse_args()
     if not hasattr(os, "getuid") or os.getuid() == 0:
         parser.error("Use an unprivileged Linux account.")
@@ -38,6 +42,15 @@ def main():
             print("PiTakt configuration initialized.")
             return
         cfg = Config(args.data_dir)
+        if args.command == "ntfy-token":
+            token = getpass.getpass("ntfy access token (empty to clear): ")
+            if not valid_token(token):
+                parser.error("Invalid ntfy token format.")
+            if token and not cfg.data["ntfy"]["server"].lower().startswith("https://"):
+                parser.error("An ntfy access token requires HTTPS.")
+            cfg.credentials(token=token)
+            print("ntfy token updated. Restart PiTakt to apply the change.")
+            return
     except FileExistsError:
         parser.error("This directory already has credentials.")
     except FileNotFoundError:
@@ -48,6 +61,23 @@ def main():
         )
 
     collector = Collector()
+    notifier = None
+    alert_rules = None
+    if cfg.data["ntfy"]["enabled"]:
+        from .ntfy import Notifier
+
+        notifier = Notifier(cfg.data["ntfy"], cfg.auth.get("token", ""))
+        if cfg.data["ntfy"]["automatic"]:
+            from .alerts import AlertRules
+
+            alert_rules = AlertRules(
+                cfg.data["rules"], cfg.data["ntfy"]["recovery"], cfg.data["interval"]
+            )
+    history = None
+    if cfg.data["history"]["enabled"]:
+        from .history import History
+
+        history = History(args.data_dir, cfg.data["history"])
     snapshot = None
     stop = threading.Event()
 
@@ -59,13 +89,23 @@ def main():
                 snapshot = collector.sample(cfg.data)
             except (OSError, ValueError):
                 logging.warning("System sample unavailable.")
+            else:
+                if history is not None:
+                    history.sample(snapshot, start)
+                if alert_rules is not None:
+                    for event in alert_rules.evaluate(snapshot, start):
+                        notifier.submit_alert(event)
             stop.wait(max(0.1, cfg.data["interval"] - (time.monotonic() - start)))
 
+    def terminate(_signal, _frame):
+        raise KeyboardInterrupt
+
     worker = threading.Thread(target=sample, name="pitakt-sampler", daemon=True)
-    worker.start()
+    previous_handler = signal.signal(signal.SIGTERM, terminate)
     try:
+        worker.start()
         serve(
-            create_app(cfg, lambda: snapshot),
+            create_app(cfg, lambda: snapshot, history, notifier),
             host=cfg.data["host"],
             port=cfg.data["port"],
             threads=2,
@@ -76,9 +116,17 @@ def main():
             expose_tracebacks=False,
             ident="PiTakt",
         )
+    except KeyboardInterrupt:
+        pass
     finally:
         stop.set()
-        worker.join(timeout=3)
+        if worker.ident is not None:
+            worker.join(timeout=3)
+        if history is not None and not worker.is_alive():
+            history.flush(int(time.time()))
+        if notifier is not None:
+            notifier.close()
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
 if __name__ == "__main__":

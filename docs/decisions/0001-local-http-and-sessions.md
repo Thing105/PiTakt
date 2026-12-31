@@ -1,5 +1,8 @@
 # Local HTTP and sessions
 
+Status: superseded for the native release by
+[0003: Local and LAN access](0003-local-and-lan-access.md).
+
 Use Waitress with a two-thread request pool and a separate metrics sampler.
 The loopback default supports local access and an HTTPS proxy or SSH tunnel
 for remote use.
