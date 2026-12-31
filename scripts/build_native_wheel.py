@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = "pitakt_native"
-VERSION = "0.3.0.dev24"
+VERSION = "0.3.0.dev25"
 PLATFORMS = {"amd64": ("linux_x86_64", 62), "arm64": ("linux_aarch64", 183)}
 ASSETS = (
     "index.html",

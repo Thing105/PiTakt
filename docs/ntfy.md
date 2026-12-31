@@ -57,6 +57,12 @@ sets how far the value must fall before recovery, and cooldown limits how
 often the rule can fire again. A missing measurement resets a pending trigger.
 Real alerts and recovery messages include the sampled value when available.
 
-The outgoing queue is bounded. PiTakt verifies TLS certificates and hostnames.
+PiTakt evaluates automatic alerts before writing the current sample to
+SQLite. Each destination has an independent, bounded queue. If admission
+fails because the queue is full, the rule keeps the pending event and
+tries again on the next sample. An alarm stays ahead of its recovery.
+PiTakt verifies TLS certificates and hostnames. A stopped process or an
+endpoint that remains unavailable after its retries can still prevent
+delivery.
 For a privately issued ntfy server certificate, configure a trusted issuer
 using the service environment's `SSL_CERT_FILE` or `SSL_CERT_DIR`.

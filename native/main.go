@@ -661,9 +661,6 @@ func run() error {
 			}
 			current := sampler.sample(active)
 			app.current.Store(&current)
-			if app.history != nil {
-				app.history.sample(current)
-			}
 			if next := app.ntfy.Load(); next != publisher {
 				clear(ntfyRules.state)
 				publisher = next
@@ -677,6 +674,9 @@ func run() error {
 			}
 			if webhook != nil && webhook.notifier != nil && active.Ntfy.Automatic {
 				webhookRules.apply(active, webhook.notifier, current)
+			}
+			if app.history != nil {
+				app.history.sample(current)
 			}
 			select {
 			case <-ctx.Done():

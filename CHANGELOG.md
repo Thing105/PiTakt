@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Queue automatic alerts before history writes and retry admission when a destination's queue is full.
 - Reuse unchanged History snapshots and notification connections, and reduce allocation churn in SQLite export and service charts.
 - Add ntfy app store links with offline QR codes and an independent custom JSON API destination for alerts.
 - Keep the latest recording status visible in the History footer while the charts scroll.
