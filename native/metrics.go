@@ -16,11 +16,13 @@ import (
 
 type object = map[string]any
 type reading struct {
-	body        object
-	values      map[string]*float64
-	now         time.Time
-	processList []taskRow
-	cores       []*float64
+	body           object
+	values         map[string]*float64
+	now            time.Time
+	processList    []taskRow
+	cores          []*float64
+	serviceGroups  map[string]string
+	serviceSamples map[string]serviceSample
 }
 type taskID struct {
 	pid, tid int
@@ -33,6 +35,8 @@ type taskRow struct {
 	CPU     *float64 `json:"cpu"`
 	RSS     int64    `json:"rss"`
 	Started uint64   `json:"started,omitempty"`
+	Service string   `json:"service,omitempty"`
+	Watched string   `json:"watched,omitempty"`
 }
 type sampler struct {
 	last                               time.Time
@@ -47,6 +51,10 @@ type sampler struct {
 	voltage, throttle, thermalLimit    any
 	units                              []string
 	serviceStates                      map[string]string
+	serviceGroups                      map[string]string
+	serviceCounters                    map[string]serviceCounters
+	gpuDevices                         []string
+	gpuScan                            time.Time
 }
 
 func read(path string) string {
@@ -272,7 +280,11 @@ func rank(rows []taskRow, count int, byRAM bool) []taskRow {
 	return rows[:min(count, len(rows)):min(count, len(rows))]
 }
 
-func (s *sampler) processes(c settings, seconds float64) (object, int, int, []taskRow) {
+func hostCPUShare(cpuSeconds, elapsed float64, logicalCPUs int) float64 {
+	return min(100, 100*cpuSeconds/(elapsed*float64(max(1, logicalCPUs))))
+}
+
+func (s *sampler) processes(c settings, seconds float64, logicalCPUs int) (object, int, int, []taskRow) {
 	entries, _ := os.ReadDir("/proc")
 	current := map[taskID]uint64{}
 	rows, threads := []taskRow{}, []taskRow{}
@@ -298,7 +310,7 @@ func (s *sampler) processes(c settings, seconds float64) (object, int, int, []ta
 				current[key] = ticks
 			}
 			if last, ok := s.tasks[key]; ok && seconds > 0 && ticks >= last {
-				row.CPU = fp(100 * float64(ticks-last) / (seconds * s.hz))
+				row.CPU = fp(hostCPUShare(float64(ticks-last)/s.hz, seconds, logicalCPUs))
 			}
 		}
 		return row, int(number(f[17])), true
@@ -383,7 +395,7 @@ func (s *sampler) sample(c settings) reading {
 	_ = syscall.Statfs(c.Mount, &fs)
 	size := uint64(fs.Frsize)
 	free, used := fs.Bavail*size, subtract(fs.Blocks, fs.Bfree)*size
-	rows, count, threadCount, processList := s.processes(c, seconds)
+	rows, count, threadCount, processList := s.processes(c, seconds, len(cores))
 	load := []float64{0, 0, 0}
 	if f := strings.Fields(read("/proc/loadavg")); len(f) >= 3 {
 		for i := range load {
@@ -416,18 +428,33 @@ func (s *sampler) sample(c settings) reading {
 		if now.Sub(s.lastServices) >= 5*time.Second || !slices.Equal(s.units, c.Services) {
 			s.lastServices = now
 			s.units = c.Services
-			s.serviceStates = s.serviceReader.states(c.Services)
+			s.serviceStates, s.serviceGroups = s.serviceReader.states(c.Services)
 		}
 		services = s.serviceStates
+	} else {
+		s.units, s.serviceGroups, s.serviceStates = nil, nil, nil
 	}
+	gpuHistory := c.History.Enabled && (slices.Contains(c.History.Fields, "gpu") || slices.Contains(c.History.Fields, "gram"))
+	var gpu, gram, gramTotal *float64
+	if c.ShowGPU || c.ShowGRAM || gpuHistory {
+		if now.Sub(s.gpuScan) >= 30*time.Second {
+			s.gpuDevices, s.gpuScan = drmDevices("/sys/class/drm"), now
+		}
+		gpu, gram, gramTotal = gpuMetrics(s.gpuDevices)
+	}
+	serviceSamples := s.serviceMetrics(now, len(cores), gpuHistory && len(s.gpuDevices) > 0)
 	temp := temperature()
 	metrics := map[string]*float64{"cpu": cpu, "temperature": temp, "ram": fp(fraction(total-available, total)),
-		"swap": fp(fraction(swap, m["SwapTotal"])), "disk": fp(fraction(used, used+free)), "download": down, "upload": up}
+		"swap": fp(fraction(swap, m["SwapTotal"])), "disk": fp(fraction(used, used+free)), "download": down, "upload": up,
+		"gpu": gpu, "gram": gram}
 	body := object{"host": s.host, "os": s.release, "model": s.model, "arch": s.architecture, "time": now.Unix(),
 		"uptime": uint64(uptime), "cpu": cpu, "cores": cores, "mhz": frequency(), "load": load, "temperature": temp,
 		"voltage": s.voltage, "throttle": s.throttle, "limit": s.thermalLimit, "ram": metrics["ram"], "swap": metrics["swap"],
 		"swap_used": swap, "swap_total": m["SwapTotal"], "disk": metrics["disk"], "memory": object{"total": total, "used": total - available, "available": available, "cache": cache},
 		"storage": object{"total": fs.Blocks * size, "free": free, "used": used, "mount": c.Mount}, "network": network,
-		"download": down, "upload": up, "services": services, "top": rows, "threads": threadCount, "processes": count}
-	return reading{body: body, values: metrics, now: now, processList: processList, cores: cores}
+		"download": down, "upload": up, "services": services, "service_metrics": serviceSamples,
+		"gpu": gpu, "gram": gram, "gram_total": gramTotal, "show_gpu": c.ShowGPU, "show_gram": c.ShowGRAM,
+		"top": rows, "threads": threadCount, "processes": count}
+	return reading{body: body, values: metrics, now: now, processList: processList, cores: cores,
+		serviceGroups: s.serviceGroups, serviceSamples: serviceSamples}
 }

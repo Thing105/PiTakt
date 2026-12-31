@@ -9,7 +9,8 @@ The backend serves the plain HTML, CSS and JavaScript dashboard from
 ## Layout and data flow
 
 - `native/metrics.go` samples once per interval. CPU rates need two samples.
-  Process and thread CPU use 100% as one busy logical CPU. Procfs process
+  Process, thread and service CPU use 100% as the full capacity of the host.
+  Procfs process
   start times distinguish reused process and thread IDs.
 - `native/history.go` batches optional SQLite recordings and bounds query size.
   CPU cores are selected separately from the other metrics.

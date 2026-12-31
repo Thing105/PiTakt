@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,15 +14,19 @@ import (
 )
 
 type point struct {
-	unix   int64
-	values [7]*float64
-	cores  []*float64
+	unix        int64
+	values      [systemFieldCount]*float64
+	cores       []*float64
+	gpu, gram   *float64
+	services    map[string]serviceSample
+	logicalCPUs int
 }
 
 type history struct {
 	db                         *sql.DB
 	fields                     []string
 	cores                      bool
+	recordGPU, recordGRAM      bool
 	interval, timeToKeep       time.Duration
 	pending                    []point
 	due, lastWrite, retryAfter time.Time
@@ -47,7 +52,7 @@ func openHistory(c settings, dir string) (*history, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS samples (ts INTEGER PRIMARY KEY, " + strings.Join(fields, " REAL, ") + " REAL)"); err != nil {
+	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS samples (ts INTEGER PRIMARY KEY, " + strings.Join(fields[:systemFieldCount], " REAL, ") + " REAL)"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -55,7 +60,22 @@ func openHistory(c settings, dir string) (*history, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS gpu_samples (ts INTEGER PRIMARY KEY, gpu REAL, gram REAL)"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS service_samples (
+		ts INTEGER NOT NULL, unit TEXT NOT NULL, cpu REAL, ram REAL, gpu REAL, gram REAL,
+		PRIMARY KEY(ts, unit)) WITHOUT ROWID`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS service_cpu_capacity (ts INTEGER PRIMARY KEY, cores INTEGER NOT NULL)"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &history{db: db, fields: c.History.Fields, cores: c.History.Cores, interval: time.Duration(c.History.Interval) * time.Second,
+		recordGPU: slices.Contains(c.History.Fields, "gpu"), recordGRAM: slices.Contains(c.History.Fields, "gram"),
 		timeToKeep: time.Duration(c.History.Days) * 24 * time.Hour, pending: make([]point, 0, 32)}, nil
 }
 
@@ -66,17 +86,20 @@ func (h *history) sample(r reading) {
 		} else {
 			h.due = h.due.Add((max(0, r.now.Sub(h.due)/h.interval) + 1) * h.interval)
 		}
-		p := point{unix: r.now.Unix()}
+		p := point{unix: r.now.Unix(), services: r.serviceSamples, logicalCPUs: max(1, len(r.cores))}
 		if h.cores {
 			p.cores = r.cores[:min(maxRecordedCores, len(r.cores))]
 		}
-		for i, field := range fields {
-			for _, enabled := range h.fields {
-				if field == enabled {
-					p.values[i] = r.values[field]
-					break
-				}
+		for i, field := range fields[:systemFieldCount] {
+			if slices.Contains(h.fields, field) {
+				p.values[i] = r.values[field]
 			}
+		}
+		if h.recordGPU {
+			p.gpu = r.values["gpu"]
+		}
+		if h.recordGRAM {
+			p.gram = r.values["gram"]
 		}
 		if len(h.pending) == cap(h.pending) {
 			copy(h.pending, h.pending[1:])
@@ -105,10 +128,17 @@ func (h *history) flush(now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("DELETE FROM samples WHERE ts IN (SELECT ts FROM samples WHERE ts < ? ORDER BY ts LIMIT 4096)", now.Add(-h.timeToKeep).Unix()); err != nil {
-		return err
+	tables := []string{"samples", "core_samples", "gpu_samples", "service_samples"}
+	prune := func(until int64) error {
+		for _, table := range tables {
+			_, err := tx.Exec("DELETE FROM "+table+" WHERE ts IN (SELECT ts FROM "+table+" WHERE ts < ? ORDER BY ts LIMIT 4096)", until)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if _, err = tx.Exec("DELETE FROM core_samples WHERE ts IN (SELECT ts FROM core_samples WHERE ts < ? ORDER BY ts LIMIT 4096)", now.Add(-h.timeToKeep).Unix()); err != nil {
+	if err = prune(now.Add(-h.timeToKeep).Unix()); err != nil {
 		return err
 	}
 	var pages, free int
@@ -119,12 +149,13 @@ func (h *history) flush(now time.Time) error {
 		return err
 	}
 	if pages-free >= 2032 {
-		if _, err = tx.Exec("DELETE FROM samples WHERE ts IN (SELECT ts FROM samples ORDER BY ts LIMIT 4096)"); err != nil {
+		if err = prune(now.Unix()); err != nil {
 			return err
 		}
-		if _, err = tx.Exec("DELETE FROM core_samples WHERE ts IN (SELECT ts FROM core_samples ORDER BY ts LIMIT 4096)"); err != nil {
-			return err
-		}
+	}
+	if _, err = tx.Exec(`DELETE FROM service_cpu_capacity
+		WHERE ts < COALESCE((SELECT MIN(ts) FROM service_samples), ?)`, now.Unix()); err != nil {
+		return err
 	}
 	stmt, err := tx.Prepare("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?,?)")
 	if err != nil {
@@ -145,6 +176,38 @@ func (h *history) flush(now time.Time) error {
 				return marshalErr
 			}
 			if _, err = tx.Exec("INSERT OR REPLACE INTO core_samples VALUES(?,?)", p.unix, blob); err != nil {
+				return err
+			}
+		}
+		if p.gpu != nil || p.gram != nil {
+			if _, err = tx.Exec("INSERT OR REPLACE INTO gpu_samples VALUES(?,?,?)", p.unix, p.gpu, p.gram); err != nil {
+				return err
+			}
+		}
+		recordCapacity := false
+		for unit, service := range p.services {
+			if !h.recordGPU {
+				service.GPU = nil
+			}
+			if !h.recordGRAM {
+				service.GRAM = nil
+			}
+			if service == (serviceSample{}) {
+				continue
+			}
+			// Keep the existing per-core storage unit and store its denominator
+			// separately so older backends can still read and append samples.
+			if service.CPU != nil {
+				service.CPU = fp(*service.CPU * float64(p.logicalCPUs))
+				recordCapacity = true
+			}
+			if _, err = tx.Exec("INSERT OR REPLACE INTO service_samples VALUES(?,?,?,?,?,?)",
+				p.unix, unit, service.CPU, service.RAM, service.GPU, service.GRAM); err != nil {
+				return err
+			}
+		}
+		if recordCapacity {
+			if _, err = tx.Exec("INSERT OR REPLACE INTO service_cpu_capacity VALUES(?,?)", p.unix, p.logicalCPUs); err != nil {
 				return err
 			}
 		}
@@ -187,14 +250,22 @@ func (h *history) query(ctx context.Context, window string) (object, error) {
 	width := (span + 359) / 360
 	columns := make([]string, 0, len(h.fields))
 	for _, f := range h.fields {
-		columns = append(columns, "avg("+f+")")
+		if f == "gpu" || f == "gram" {
+			columns = append(columns, "avg(g."+f+")")
+		} else {
+			columns = append(columns, "avg(s."+f+")")
+		}
 	}
-	selection := "max(ts)"
+	selection := "max(s.ts)"
 	if len(columns) > 0 {
 		selection += "," + strings.Join(columns, ",")
 	}
-	result, err := h.db.QueryContext(ctx, "SELECT "+selection+
-		" FROM samples WHERE ts BETWEEN ? AND ? GROUP BY (ts - ?) / ? ORDER BY max(ts)", start, end, start, width)
+	from := " FROM samples AS s"
+	if h.recordGPU || h.recordGRAM {
+		from += " LEFT JOIN gpu_samples AS g ON s.ts = g.ts"
+	}
+	result, err := h.db.QueryContext(ctx, "SELECT "+selection+from+
+		" WHERE s.ts BETWEEN ? AND ? GROUP BY (s.ts - ?) / ? ORDER BY max(s.ts)", start, end, start, width)
 	if err != nil {
 		return nil, err
 	}
@@ -223,4 +294,49 @@ func (h *history) query(ctx context.Context, window string) (object, error) {
 		return nil, err
 	}
 	return object{"enabled": true, "fields": h.fields, "rows": rows, "start": start, "end": end, "bucket_seconds": width, "interval": int(h.interval / time.Second)}, nil
+}
+
+func (h *history) queryServices(ctx context.Context, payload object, units []string, logicalCPUs int) (map[string][][]any, error) {
+	values := make(map[string][][]any, len(units))
+	if len(units) == 0 {
+		return values, nil
+	}
+	start, end, width := payload["start"], payload["end"], payload["bucket_seconds"]
+	args := []any{float64(max(1, logicalCPUs)), start, end}
+	marks := make([]string, len(units))
+	for i, unit := range units {
+		values[unit] = nil
+		args = append(args, unit)
+		marks[i] = "?"
+	}
+	args = append(args, start, width)
+	result, err := h.db.QueryContext(ctx, `SELECT s.unit, MAX(s.ts),
+		AVG(MIN(100.0, s.cpu / COALESCE(1.0 * capacity.cores, (
+			SELECT CASE WHEN json_valid(CAST(c.readings AS TEXT))
+				THEN 1.0 * NULLIF(json_array_length(CAST(c.readings AS TEXT)), 0) END
+			FROM core_samples AS c WHERE c.ts = s.ts), ?))),
+		AVG(s.ram), AVG(s.gpu), AVG(s.gram)
+		FROM service_samples AS s LEFT JOIN service_cpu_capacity AS capacity ON capacity.ts = s.ts
+		WHERE s.ts BETWEEN ? AND ? AND s.unit IN (`+strings.Join(marks, ",")+`)
+		GROUP BY s.unit, (s.ts - ?) / ? ORDER BY s.unit, MAX(s.ts)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer result.Close()
+	for result.Next() {
+		var unit string
+		var stamp int64
+		var readings [4]sql.NullFloat64
+		if err := result.Scan(&unit, &stamp, &readings[0], &readings[1], &readings[2], &readings[3]); err != nil {
+			return nil, err
+		}
+		row := []any{stamp, nil, nil, nil, nil}
+		for i, value := range readings {
+			if value.Valid {
+				row[i+1] = value.Float64
+			}
+		}
+		values[unit] = append(values[unit], row)
+	}
+	return values, result.Err()
 }

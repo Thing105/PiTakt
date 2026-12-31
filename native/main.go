@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -291,7 +292,6 @@ func (app *application) handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", app.dashboardSettings)
 	mux.HandleFunc("POST /api/settings", app.dashboardSettings)
 	mux.HandleFunc("GET /api/processes", app.processPage)
-	mux.HandleFunc("GET /api/services/available", app.availableServices)
 	mux.HandleFunc("GET /api/services/process", app.serviceForProcess)
 	mux.HandleFunc("POST /api/services/watch", app.watchService)
 	mux.HandleFunc("POST /api/password", app.changePassword)
@@ -385,6 +385,13 @@ func (app *application) handler() http.Handler {
 		payload, err := app.history.query(ctx, window)
 		if err == nil && r.URL.Query().Get("cores") == "1" && app.history.cores {
 			payload["cores"], err = app.history.queryCores(ctx, window)
+		}
+		if err == nil && r.URL.Query().Get("services") == "1" {
+			logicalCPUs := runtime.NumCPU()
+			if latest := app.current.Load(); latest != nil && len(latest.cores) > 0 {
+				logicalCPUs = len(latest.cores)
+			}
+			payload["services"], err = app.history.queryServices(ctx, payload, app.watchedUnits(), logicalCPUs)
 		}
 		if err != nil {
 			reject(w, 503)
@@ -556,6 +563,7 @@ func run() error {
 					ticker.Reset(time.Duration(active.Interval) * time.Second)
 				}
 				active.Services = preferences.Services
+				active.ShowGPU, active.ShowGRAM = preferences.ShowGPU, preferences.ShowGRAM
 				active.Modules.Services = c.Modules.Services || len(active.Services) > 0
 				if active.Ntfy.Automatic != preferences.Automatic || !maps.Equal(active.Rules, preferences.Rules) {
 					clear(rules.state)

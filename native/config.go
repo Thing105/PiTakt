@@ -33,6 +33,8 @@ type settings struct {
 	SessionMinutes int `toml:"session_minutes"`
 	Top            int
 	Services       []string
+	ShowGPU        bool `toml:"show_gpu"`
+	ShowGRAM       bool `toml:"show_gram"`
 	Modules        struct{ Processes, Threads, Services, Network, Firmware bool }
 	History        struct {
 		Enabled, Cores bool
@@ -60,7 +62,9 @@ type credentials struct {
 	Token    string `toml:"token"`
 }
 
-var fields = []string{"cpu", "temperature", "ram", "swap", "disk", "download", "upload"}
+const systemFieldCount = 7
+
+var fields = []string{"cpu", "temperature", "ram", "swap", "disk", "download", "upload", "gpu", "gram"}
 var topicPattern = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 var tokenPattern = regexp.MustCompile("^[A-Za-z0-9._~-]{0,256}$")
 var unitPattern = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_@.:-]{0,180}[.]service$")
@@ -84,7 +88,7 @@ func loadSettings(dir string) (settings, credentials, error) {
 	var auth credentials
 	c.Host, c.Port, c.Mount, c.Interval, c.SessionMinutes, c.Top = "127.0.0.1", 8765, "/", 5, 60, 5
 	c.Modules.Processes, c.Modules.Network, c.Modules.Services, c.Modules.Firmware = true, true, true, true
-	c.History.Interval, c.History.Days, c.History.Fields = 60, 7, fields[:5]
+	c.History.Interval, c.History.Days, c.History.Fields = 60, 7, fields[:systemFieldCount]
 	c.History.Cores = true
 	c.Ntfy.Server, c.Ntfy.Priority, c.Ntfy.Retries, c.Ntfy.Recovery = "https://ntfy.sh", 3, 2, true
 	c.Rules = map[string]rule{}
@@ -107,7 +111,7 @@ func loadSettings(dir string) (settings, credentials, error) {
 		return c, auth, errors.New("invalid server or sampling settings")
 	}
 	for _, unit := range c.Services {
-		if !unitPattern.MatchString(unit) {
+		if !validWatchedUnit(unit) {
 			return c, auth, errors.New("invalid service name")
 		}
 	}

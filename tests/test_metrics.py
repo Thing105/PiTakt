@@ -32,20 +32,20 @@ def test_tasks(monkeypatch, tmp_path):
     monkeypatch.setattr(linux, "CLOCK_TICKS", 100)
     monkeypatch.setattr(metrics.time, "monotonic", lambda: now)
     tasks = metrics.Tasks()
-    initial = tasks.sample(5, True)
+    initial = tasks.sample(5, True, 4)
     assert initial["top"]["cpu"][0]["cpu"] is None
     assert initial["top"]["cpu"][0]["name"] == "worker ) with spaces"
     assert initial["threads"] == initial["processes"] == 1
     now += 4
     (process / "stat").write_text(task_stat(42, total_ticks=400, start=10))
     (thread / "stat").write_text(task_stat(43, total_ticks=400, start=11))
-    top = tasks.sample(5, True)["top"]
-    assert top["cpu"][0]["cpu"] == top["threads"][0]["cpu"] == 25
+    top = tasks.sample(5, True, 4)["top"]
+    assert top["cpu"][0]["cpu"] == top["threads"][0]["cpu"] == 6.2
     assert top["threads"][0]["tid"] == 43
     assert top["ram"][0]["rss"] == 32 * linux.PAGE_SIZE
     (process / "stat").write_text(task_stat(42, total_ticks=500, start=12))
     now += 1
-    assert tasks.sample(5, False)["top"]["cpu"][0]["cpu"] is None
+    assert tasks.sample(5, False, 4)["top"]["cpu"][0]["cpu"] is None
 
 
 def test_cpu_excludes_idle_iowait_and_guest_double_count():
@@ -91,5 +91,5 @@ def test_firmware(monkeypatch):
 
 
 def test_real_tasks_and_netlink():
-    assert metrics.Tasks().sample(5, True)["top"]["threads"]
+    assert metrics.Tasks().sample(5, True, 4)["top"]["threads"]
     assert "127.0.0.1" in linux.interface_addresses()["lo"]

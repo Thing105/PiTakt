@@ -25,6 +25,11 @@ Go memory target reduces garbage-collection overhead while leaving the Pi
 below the 20 MiB process RSS gate in this workload. The multi-day soak
 remains a separate acceptance step.
 
+The same 70-second Pi workload with watched-service history and its queries
+enabled measured **17.46 MiB** peak process RSS, **18.08%** of one logical CPU,
+and **0 KiB** observed process swap. GPU measurement was disabled in that run.
+The dashboard expresses process and service CPU as a share of the whole CPU.
+
 ## Earlier Python measurements
 
 These are short smoke measurements of the installed 0.1 development build on

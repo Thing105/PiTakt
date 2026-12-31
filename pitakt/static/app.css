@@ -118,9 +118,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .indicator { display: inline-grid; place-items: center; flex: none; width: 1.3rem; height: 1.3rem; border-radius: 50%; color: #fff; background: #647082; font-size: .88rem; font-weight: 800; line-height: 1; }
 .indicator[data-state="ok"] { background: #13744c; }
 .indicator[data-state="bad"] { background: #b7233c; }
-#service-choice { max-width: min(60vw, 26rem); }
 #watch-status:not(:empty) { margin-top: .4rem; }
 .watch-process { min-height: 2rem; font-size: .82rem; }
+.watch-process[aria-pressed="true"] { color: var(--safe); background: var(--safe-bg); border-color: var(--safe); font-weight: 650; }
+.restart-commands pre { overflow-x: auto; margin: .45rem 0 0; padding: .5rem; border-radius: .45rem; background: var(--soft); }
 .table-wrap { overflow: auto; margin: .4rem 0 0; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: .5rem .38rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
@@ -164,6 +165,8 @@ fieldset { border: 0; min-width: 0; margin: 0; padding: 0; display: grid; gap: .
 .icon.memory::after { inset: 7px 4px; background: currentColor; box-shadow: 4px 0 currentColor; width: 2px; }
 .icon.disk::before { inset: 2px 1px; border: 1.5px solid; border-radius: 3px; }
 .icon.disk::after { left: 4px; right: 4px; bottom: 5px; border-top: 1.5px solid; }
+.icon.gpu::before { inset: 3px 1px 3px 0; border: 1.5px solid; border-radius: 2px; }
+.icon.gpu::after { top: 5px; left: 5px; width: 5px; height: 5px; border: 1px solid; border-radius: 50%; }
 .icon.package::before { inset: 3px 1px 1px; border: 1.5px solid; border-radius: 2px; }
 .icon.package::after { inset: 6px 2px auto; height: 4px; border-top: 1.5px solid; background: linear-gradient(currentColor,currentColor) center / 1.5px 100% no-repeat; }
 .icon.network::before,.icon.network::after { border: 1.5px solid; transform: rotate(45deg); width: 5px; height: 5px; border-radius: 2px; }

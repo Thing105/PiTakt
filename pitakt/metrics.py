@@ -74,7 +74,7 @@ class Tasks:
         self.previous = {}
         self.last = None
 
-    def sample(self, count, include_threads):
+    def sample(self, count, include_threads, logical_cpus):
         now = time.monotonic()
         seconds = now - self.last if self.last is not None else 0
         self.last = now
@@ -86,8 +86,9 @@ class Tasks:
             if len(current) < MAX_TASK_COUNTERS:
                 current[key] = ticks
             rate = delta(ticks, self.previous.get(key), seconds)
+            capacity = linux.CLOCK_TICKS * max(1, logical_cpus)
             return (
-                round(rate * 100 / linux.CLOCK_TICKS, 1) if rate is not None else None
+                round(min(100, rate * 100 / capacity), 1) if rate is not None else None
             )
 
         for pid_name in task_directories(linux.PROC):
@@ -201,8 +202,9 @@ class Collector:
         voltage, throttle, limit = (
             firmware() if self.has_firmware and enabled["firmware"] else (None,) * 3
         )
+        cores = [value for name, value in usage.items() if name != "cpu"]
         tasks = self.tasks.sample(
-            cfg["top"] if enabled["processes"] else 0, enabled["threads"]
+            cfg["top"] if enabled["processes"] else 0, enabled["threads"], len(cores)
         )
         uptime = int(float((linux.PROC / "uptime").read_text().split()[0]))
         data = dict(
@@ -211,7 +213,7 @@ class Collector:
             time=int(time.time()),
             uptime=uptime,
             cpu=usage.get("cpu"),
-            cores=[value for name, value in usage.items() if name != "cpu"],
+            cores=cores,
             mhz=linux.frequency_mhz(),
             load=os.getloadavg(),
             temperature=linux.temperature(),

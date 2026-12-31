@@ -23,6 +23,10 @@ func TestLANInitCreatesVerifiedCertificateAndPublicDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !c.History.Enabled || !c.History.Cores || len(c.History.Fields) != systemFieldCount ||
+		c.ShowGPU || c.ShowGRAM {
+		t.Fatal("fresh setup did not enable only the default system and core metrics")
+	}
 	config, err := loadLANTLS(c, dir)
 	if err != nil {
 		t.Fatal(err)

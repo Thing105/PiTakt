@@ -97,16 +97,12 @@
               </div>
               <p id="history-status" class="meta history-status" role="status"></p>
               <div id="history-charts"></div>
+              <div id="service-history-charts"></div>
             </section>
           </section>
           <section id="view-processes" hidden>
             <section class="panel">
               <div class="section-header"><h2><span class="icon processes" aria-hidden="true"></span>Processes</h2><span class="meta" id="process-total" role="status"></span></div>
-              <form id="watch-service" class="process-controls">
-                <label>Running systemd service <select id="service-choice" disabled></select></label>
-                <button id="service-watch" disabled>Watch</button>
-                <button id="service-refresh" type="button">Refresh services</button>
-              </form>
               <p id="watch-status" class="meta" role="status"></p>
               <div class="process-controls"><label>Find a process <input id="process-search" type="search" maxlength="80" placeholder="Name or PID"></label>
                 <label>Sort by <select id="process-sort"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="pid">PID</option></select></label></div>
@@ -128,8 +124,17 @@
                   <label>Retention in days <input name="retention" type="number" min="1" max="365" required></label>
                   <div class="metric-checks" id="recorded-fields" aria-label="Recorded metrics"></div>
                   <label class="check"><input name="record_cores" type="checkbox"> Record individual CPU cores</label>
+                  <div class="metric-checks" aria-label="Monitor GPU panels">
+                    <label class="check"><input name="show_gpu" type="checkbox"> Show GPU load</label>
+                    <label class="check"><input name="show_gram" type="checkbox"> Show graphics memory</label>
+                  </div>
                   <label>Watched systemd services <textarea name="services" rows="3" maxlength="3000"></textarea></label>
-                  <p class="meta">Enter one unit per line. Sampling and service changes apply immediately. Restart PiTakt to apply recording changes. SQLite records at most once every 5 seconds.</p>
+                  <p class="meta">Enter one unit per line. For a service managed by your own systemd user, prefix the unit with <code>user:</code>. Live sampling, dashboard panels and watched services update immediately. Restart PiTakt to apply SQLite changes.</p>
+                  <details class="restart-commands">
+                    <summary>Restart the PiTakt service</summary>
+                    <pre><code>systemctl --user stop pitakt-native.service
+systemctl --user start pitakt-native.service</code></pre>
+                  </details>
                   <button class="primary" type="submit">Save settings</button>
                 </fieldset>
               </form>
