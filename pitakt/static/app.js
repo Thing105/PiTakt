@@ -22,6 +22,7 @@ let archive, archiveRange, archiveDue = 0, archiveID = 0, archiveRetry;
 let processPage = 1, processID = 0, processDue = 0, searchTimer;
 let config, sendingTest = false, chartFrame;
 let serviceBusy = false;
+let extrema, extremaDue = 0;
 
 function node(tag, value, className) {
   const item = document.createElement(tag);
@@ -68,6 +69,8 @@ function loginView() {
   sample = archive = config = undefined;
   archiveRange = undefined;
   archiveDue = processDue = 0;
+  extrema = undefined;
+  extremaDue = 0;
   trail.length = 0;
   byId("dashboard").hidden = byId("sidebar").hidden = byId("logout").hidden = byId("menu").hidden = true;
   byId("signin").hidden = false;
@@ -194,6 +197,7 @@ function buildCards() {
     const value = node("span","—","value");
     const detail = node("span","","meta");
     const limits = node("span","","metric-limits");
+    const extremes = node("span",undefined,"metric-extrema");
     const meterSlot = node("span",undefined,"meter-slot");
     const meter = ["cpu","ram","disk","swap","gpu"].includes(key) ? limitMeter(label,0) : null;
     if (meter) meterSlot.append(meter);
@@ -206,14 +210,14 @@ function buildCards() {
     box.append(note,charts.area);
     if (key !== "cores") box.append(legend);
     button.append(heading);
-    if (key !== "cores") button.append(value,limits,detail,meterSlot);
+    if (key !== "cores") button.append(value,limits,extremes,detail,meterSlot);
     button.append(arrow);
     const bars = node("div",undefined,"core-list");
     panel.append(button);
     if (key === "cores") panel.append(bars);
     panel.append(box);
     if (key !== "cores") byId("cards").append(panel);
-    cards.set(key,{panel,button,value,detail,limits,meter,box,note,charts,legend,bars});
+    cards.set(key,{panel,button,value,detail,limits,extremes,meter,box,note,charts,legend,bars});
     button.addEventListener("click",() => {
       if (opened.has(key)) opened.delete(key);
       else opened.add(key);
@@ -229,6 +233,37 @@ function buildCards() {
   }
 }
 buildCards();
+
+function drawExtrema() {
+  for (const key of ["cpu","temperature","ram","disk","swap","network"]) {
+    const summary=cards.get(key).extremes;
+    const series=key==="network"?[["download","↓ "],["upload","↑ "]]:[[key,""]];
+    summary.title=extrema?.range==="all"?"All recorded data":extrema?.range||"";
+    summary.replaceChildren(...series.flatMap(([field,prefix])=>{
+      const bounds=extrema?.extrema?.[field];
+      return bounds?[node("span",prefix+"Min "+fmt(field,bounds[0])+" · Max "+fmt(field,bounds[1]))]:[];
+    }));
+  }
+}
+
+async function loadExtrema() {
+  if (current!=="monitor"||Date.now()<extremaDue) return;
+  extremaDue=Date.now()+60000;
+  const generation=epoch;
+  try {
+    const response=await request("history/extrema");
+    if (!response.ok) {
+      extremaDue=Date.now()+5000;
+      return;
+    }
+    const data=await response.json();
+    if (generation!==epoch) return;
+    extrema=data;
+    drawExtrema();
+  } catch {
+    if (generation===epoch) extremaDue=Date.now()+5000;
+  }
+}
 
 function metricValue(key,value,detail) {
   const card = cards.get(key);
@@ -277,10 +312,37 @@ function serviceLabel(unit) {
   return unit.startsWith("user:") ? unit.slice(5)+" (user)" : unit;
 }
 
+function processName(name) {
+  const button=node("button",name,"process-name");
+  button.type="button";
+  button.title=name;
+  button.addEventListener("click",()=>{
+    const tooltip=byId("process-name-tooltip");
+    if (!tooltip.hidden&&tooltip.textContent===name) {tooltip.hidden=true;return;}
+    if (button.scrollWidth<=button.clientWidth) return;
+    tooltip.textContent=name;
+    tooltip.hidden=false;
+    const bounds=button.getBoundingClientRect();
+    tooltip.style.left=Math.max(8,Math.min(bounds.left,innerWidth-tooltip.offsetWidth-8))+"px";
+    tooltip.style.top=Math.max(8,Math.min(bounds.bottom+3,innerHeight-tooltip.offsetHeight-8))+"px";
+  });
+  return button;
+}
+
+document.addEventListener("click",event=>{
+  if (!event.target.closest(".process-name")) byId("process-name-tooltip").hidden=true;
+});
+document.addEventListener("keydown",event=>{
+  if (event.key==="Escape") byId("process-name-tooltip").hidden=true;
+});
+document.addEventListener("scroll",()=>{byId("process-name-tooltip").hidden=true;},true);
+
 function taskRows(target,rows,top=false) {
   target.replaceChildren(...rows.map((entry) => {
     const row = node("tr");
-    row.append(node("td",entry.pid),node("td",entry.name),node("td",pct(entry.cpu)),
+    const name=node("td");
+    name.append(processName(entry.name));
+    row.append(node("td",entry.pid),name,node("td",pct(entry.cpu)),
       node("td",top && entry.tid ? entry.tid : units(entry.rss)));
     if (!top) {
       const cell = node("td");
@@ -356,14 +418,25 @@ function renderDetails() {
     row.append(term,reading);
     return row;
   }));
-  const services = Object.entries(sample.services || {});
-  byId("services-panel").hidden = !services.length;
+  const failed=value=>value!=="active"&&value!=="unknown";
+  const services = Object.entries(sample.services || {}).sort((a,b)=>Number(failed(b[1]))-Number(failed(a[1])));
+  const scroller=byId("services");
+  const scrollTop=scroller.scrollTop;
   byId("services").replaceChildren(...services.map(([key,value]) => {
     const row=node("div",undefined,"service-row");
     const state=indicator(value==="active"?"ok":value==="unknown"?"unknown":"bad",value);
     row.append(node("span",serviceLabel(key)),state);
     return row;
   }));
+  if (!services.length) {
+    const empty=node("p","No watched services. ","meta service-row");
+    const link=node("a","Watch a process");
+    link.href="/processes";
+    link.dataset.view="processes";
+    empty.append(link);
+    scroller.append(empty);
+  }
+  scroller.scrollTop=scrollTop;
   const interfaces = sample.network || [];
   byId("network").hidden=!interfaces.length;
   byId("interfaces").replaceChildren(...interfaces.map((item) => {
@@ -636,6 +709,7 @@ function drawHistory() {
       const label=metrics[key]?.[0] || key;
       const section=node("section",undefined,"history-card");
       const title=node("h3",label);
+      title.prepend(icon(metrics[key]?.[1]||"history"));
       const note=node("p","","meta");
       const legend=node("p","","meta chart-legend");
       const charts=key==="cores"?corePlots():chartPlot(label+" history",true);
@@ -664,7 +738,7 @@ function drawServiceHistory(mode,range) {
   const units=Object.keys(archive?.services||{});
   const sections=byId("service-history-charts");
   const metrics=[
-    ["service-cpu","CPU"],["service-ram","Memory"],["gpu","GPU"],["gram","Graphics memory"],
+    ["service-cpu","CPU","cpu"],["service-ram","Memory","memory"],["gpu","GPU","gpu"],["gram","Graphics memory","memory"],
   ];
   for (const [unit,item] of serviceHistoryCards) {
     if (!units.includes(unit)) {
@@ -678,14 +752,18 @@ function drawServiceHistory(mode,range) {
     if (!item) {
       const section=node("section",undefined,"history-card service-history-card");
       const charts=node("div",undefined,"core-charts");
-      const plots=metrics.map(([,label])=>{
+      const plots=metrics.map(([,label,kind])=>{
         const panel=node("section",undefined,"core-chart"), note=node("p","","meta");
         const chart=chartPlot("");
-        panel.append(node("h4",label),note,chart.area);
+        const title=node("h4",label);
+        title.prepend(icon(kind));
+        panel.append(title,note,chart.area);
         charts.append(panel);
         return {panel,note,canvas:chart.canvas};
       });
-      section.append(node("h3",serviceLabel(unit)),charts);
+      const title=node("h3",serviceLabel(unit));
+      title.prepend(icon("services"));
+      section.append(title,charts);
       sections.append(section);
       item={section,plots};
       serviceHistoryCards.set(unit,item);
@@ -841,6 +919,7 @@ function setField(form,name,value) {
 function populateSettings() {
   const monitor=byId("monitor-settings"),alerts=byId("alert-settings");
   for (const name of ["interval","history_enabled","history_interval","retention","record_cores","show_gpu","show_gram"]) setField(monitor,name,config[name]);
+  setField(monitor,"extrema_range",config.extrema_range||"all");
   setField(monitor,"services",(config.services||[]).join("\n"));
   byId("recorded-fields").replaceChildren(...["cpu","temperature","ram","swap","disk","download","upload","gpu","gram"].map((key)=>{
     const label=node("label",undefined,"check");
@@ -921,6 +1000,7 @@ async function saveSettings(event,isAlert) {
       update.rules[key]=rule;
     }
   } else {
+    update.extrema_range=values.get("extrema_range");
     for (const name of ["interval","history_interval","retention"]) update[name]=Number(values.get(name));
     for (const name of ["history_enabled","record_cores","show_gpu","show_gram"]) update[name]=values.has(name);
     update.history_fields=[...values.keys()].filter((name)=>name.startsWith("metric-")).map((name)=>name.slice(7));
@@ -932,6 +1012,7 @@ async function saveSettings(event,isAlert) {
     if (response.status===401) {loginView();return;}
     if (!response.ok) {status.textContent="Check the intervals, unit names or rule limits.";return;}
     config=update;
+    extremaDue=0;
     const saved=await response.json();
     status.textContent=isAlert?"Alert rules saved.":saved.restart_required?
       "Settings saved. Restart PiTakt to apply recording changes.":"Settings saved.";
@@ -1048,11 +1129,18 @@ async function poll() {
     const result=await request("live");
     if (generation!==epoch) return;
     if (result.status===401) {loginView();return;}
+    if (result.status===403) {
+      loginView();
+      const denial=await result.json().catch(()=>({}));
+      byId("login-status").textContent=denial.message||"This connection was denied.";
+      return;
+    }
     dashboardView();
     if (!result.ok) throw Error();
     const data=await result.json();
     if (generation!==epoch) return;
     liveInterval=data.interval;
+    byId("brand-version").textContent=data.version||"vXX.XX";
     render({...data.data,alert_thresholds:data.alert_thresholds,package_updates:data.package_updates});
     byId("ntfy-test-alerts").hidden=data.ntfy_alert_test===undefined;
     renderNotification(data.ntfy_test,data.ntfy_alert_test);
@@ -1061,6 +1149,7 @@ async function poll() {
     status.dataset.state=age>Math.max(10,liveInterval*3)?"stale":"live";
     status.textContent=(status.dataset.state==="stale"?"Stale · ":"Updated · ")+new Date(data.data.time*1000).toLocaleTimeString();
     scheduleHistory();
+    if (data.version) loadExtrema();
     if (current==="processes"&&Date.now()>=processDue) loadProcesses();
   } catch {
     if (generation!==epoch) return;
@@ -1079,12 +1168,43 @@ async function submit(event,path,id,done) {
   button.disabled=true;
   feedback.textContent="";
   try {
-    const reply=await request(path,Object.fromEntries(new FormData(form)));
+    const data=Object.fromEntries(new FormData(form));
+    if (path==="password"&&!data.username&&!data.password) {
+      feedback.textContent="Enter a new username or password.";
+      return;
+    }
+    if (path==="password"&&data.password&&new TextEncoder().encode(data.password).length<12) {
+      feedback.textContent="Use at least 12 bytes for the new password.";
+      return;
+    }
+    const reply=await request(path,data);
     if (reply.ok) {form.reset();done();}
     else feedback.textContent=reply.status===429?"Try again in a few seconds.":"Check the credentials and try again.";
   } catch { feedback.textContent="Could not reach PiTakt."; }
   finally {button.disabled=false;}
 }
+
+byId("clear-history").addEventListener("click",async(event)=>{
+  if (!confirm("Permanently delete all recorded measurements?")) return;
+  const button=event.currentTarget, status=byId("clear-history-status");
+  button.disabled=true;
+  try {
+    const response=await request("history/clear",{confirm:"delete-all"});
+    if (response.status===401) {loginView();return;}
+    if (!response.ok) {
+      status.textContent=response.status===429?"History is busy. Try again in a moment.":"Could not delete the recorded measurements.";
+      return;
+    }
+    archiveID++;
+    archive=extrema=undefined;
+    archiveRange=undefined;
+    archiveDue=extremaDue=0;
+    drawExtrema();
+    status.textContent="Recorded measurements deleted.";
+  } catch {
+    status.textContent="Could not reach PiTakt.";
+  } finally {button.disabled=false;}
+});
 
 byId("login").addEventListener("submit",(event)=>submit(event,"login","login-status",poll));
 byId("password").addEventListener("submit",(event)=>submit(event,"password","password-status",loginView));

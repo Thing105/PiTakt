@@ -88,6 +88,20 @@ def smoke(executable):
                     "upload",
                 }
             assert (data / "history.sqlite").is_file()
+            with http.open(base + "/api/history/extrema", timeout=5) as response:
+                extrema = json.load(response)
+                assert extrema["range"] == "all" and "ram" in extrema["extrema"]
+            with http.open(base + "/api/history/export", timeout=8) as response:
+                archive = json.load(response)
+                assert "attachment" in response.headers["Content-Disposition"]
+                assert archive["schema_version"] == 1 and archive["system"]
+            clear = Request(
+                base + "/api/history/clear",
+                b'{"confirm":"delete-all"}',
+                {"Content-Type": "application/json", "X-PiTakt": "1"},
+            )
+            with http.open(clear, timeout=5) as response:
+                assert json.load(response)["ok"]
             status = Path(f"/proc/{child.pid}/status")
             executable_path = status.with_name("exe").resolve()
             assert (

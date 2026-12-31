@@ -76,7 +76,8 @@ func lanHandler(ip, name, port string, subnet netip.Prefix, next http.Handler) h
 		w.Header().Set("Cache-Control", "no-store")
 		peer, err := netip.ParseAddrPort(r.RemoteAddr)
 		if err != nil || !peer.Addr().Unmap().IsPrivate() || !subnet.Contains(peer.Addr().Unmap()) {
-			reject(w, http.StatusForbidden)
+			jsonResponse(w, http.StatusForbidden, object{"error": http.StatusForbidden,
+				"message": "Connect from the same local IPv4 subnet as the PiTakt server."})
 			return
 		}
 		host, requestPort, err := net.SplitHostPort(r.Host)

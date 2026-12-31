@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Guide fresh installations through LAN and account setup.
+- Scope remembered sign-ins to the installation and allow account name changes.
+- Add recorded min/max ranges, complete JSON export and confirmed history deletion.
+- Keep history controls visible while scrolling, stabilize process columns and prioritize unhealthy watched services.
+- Show the release tag in the dashboard when building from a version tag.
 - Build and test downloadable Linux ARM64 and AMD64 installer bundles in GitHub Actions.
 - Resolve a watched process to its own systemd user unit when available.
 - Show process, thread and watched-service CPU as a share of total CPU capacity in live views and history.

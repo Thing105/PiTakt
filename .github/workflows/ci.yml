@@ -22,6 +22,7 @@ jobs:
       - run: ruff format --check .
       - run: python -m pytest -q
       - run: bash -n scripts/install.sh
+      - run: node --check pitakt/static/app.js
       - name: Install Chromium for browser checks
         if: matrix.runner == 'ubuntu-24.04'
         run: |
@@ -53,11 +54,20 @@ jobs:
       - run: go test ./...
       - run: go vet ./...
       - name: Build native binary
+        id: build
         env:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: ${{ matrix.arch }}
-        run: go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/pitakt" .
+        run: |
+          release_tag=
+          flags="-s -w"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]]; then
+            release_tag="$GITHUB_REF_NAME"
+            flags+=" -X main.version=$release_tag"
+          fi
+          go build -trimpath -ldflags="$flags" -o "$RUNNER_TEMP/pitakt" .
+          printf 'release_tag=%s\n' "$release_tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -66,9 +76,10 @@ jobs:
         working-directory: .
         env:
           WHEEL_ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ steps.build.outputs.release_tag }}
         run: |
           bundle="$RUNNER_TEMP/pitakt-wheel"
-          wheel=$(python scripts/build_native_wheel.py --arch "$WHEEL_ARCH" --binary "$RUNNER_TEMP/pitakt" --output "$bundle")
+          wheel=$(python scripts/build_native_wheel.py --arch "$WHEEL_ARCH" --binary "$RUNNER_TEMP/pitakt" --output "$bundle" --release-tag "$RELEASE_TAG")
           cp scripts/install.sh "$bundle/"
           printf 'path=%s\nbundle=%s\n' "$wheel" "$bundle" >> "$GITHUB_OUTPUT"
       - name: Install and start the native wheel offline
@@ -81,7 +92,7 @@ jobs:
           "$venv/bin/python" -m pip install --no-index --no-deps "$WHEEL_PATH"
           python scripts/smoke_native_install.py --command "$venv/bin/pitakt-native"
       - name: Upload preview bundle
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || steps.build.outputs.release_tag != '')
         uses: actions/upload-artifact@v4
         with:
           name: pitakt-linux-${{ matrix.arch }}

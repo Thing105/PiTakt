@@ -6,11 +6,12 @@ usage() {
     cat <<'HELP'
 Usage: bash scripts/install.sh [--wheel PATH_OR_HTTPS_URL]
        [--lan-host PRIVATE_IPV4] [--lan-name HOSTNAME]
-       [--port PORT] [--lan-tls-port PORT] [--instance NAME]
+       [--port PORT] [--lan-tls-port PORT] [--instance NAME] [--non-interactive]
 
 Build from this checkout when --wheel is omitted, or install a prebuilt
 Linux ARM64 or AMD64 wheel with pip. Start PiTakt as a systemd user service.
-The default instance is pitakt-native. LAN access is optional.
+The default instance is pitakt-native. Interactive setup suggests LAN and
+account settings. Non-interactive setup is local-only without --lan-host.
 HELP
 }
 
@@ -22,9 +23,12 @@ lan_name=
 port=8765
 tls_port=8766
 instance=pitakt-native
+interactive=false
+[[ -t 0 ]] && interactive=true
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
+        --non-interactive) interactive=false; shift ;;
         --wheel|--lan-host|--lan-name|--port|--lan-tls-port|--instance)
             (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "Missing value for $1."
             case "$1" in
@@ -103,10 +107,99 @@ else
 fi
 binary="$venv/bin/pitakt-native"
 [[ -x "$binary" ]] || fail "The wheel did not provide pitakt-native."
+
+local_addresses() {
+    "$python" -c '
+import ipaddress
+import re
+import subprocess
+
+def ip(*args):
+    try:
+        return subprocess.check_output(["ip", *args], text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+preferred = re.findall(r"\bsrc ([0-9.]+)", ip("-4", "route", "show", "default"))
+assigned = re.findall(r"\binet ([0-9.]+)/", ip("-4", "-o", "address", "show", "scope", "global"))
+networks = [ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+for address in dict.fromkeys(preferred + assigned):
+    if address in assigned and any(ipaddress.ip_address(address) in network for network in networks):
+        print(address)
+'
+}
+
+prompt_profile() {
+    local answer suggestion entered confirmed suggested_name
+    local LC_ALL=C
+    local name_pattern='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'
+    local -a addresses
+    if [[ -z "$lan_host" ]]; then
+        mapfile -t addresses < <(local_addresses)
+        suggestion=${addresses[0]:-local}
+        while true; do
+            read -r -p "LAN IPv4 [$suggestion] (type local for this machine only): " answer
+            answer=${answer:-$suggestion}
+            [[ "$answer" == local ]] && break
+            if printf '%s\n' "${addresses[@]}" | grep -Fxq -- "$answer"; then
+                lan_host=$answer
+                break
+            fi
+            printf 'Choose an assigned private IPv4 address: %s\n' "${addresses[*]:-(none detected)}" >&2
+        done
+    fi
+    if [[ -n "$lan_host" && -z "$lan_name" ]]; then
+        suggested_name=$(hostname)
+        [[ "$suggested_name" == *.* ]] || suggested_name+=.local
+        [[ "$suggested_name" =~ $name_pattern ]] || suggested_name=ip
+        while true; do
+            read -r -p "LAN hostname [$suggested_name] (type ip to use the address only): " answer
+            answer=${answer:-$suggested_name}
+            [[ "$answer" == ip ]] && break
+            if [[ ${#answer} -le 253 && "$answer" =~ $name_pattern && ! "$answer" =~ ^[0-9.]+$ ]]; then
+                lan_name=$answer
+                break
+            fi
+            printf 'Enter a DNS name such as mypi.local, or type ip.\n' >&2
+        done
+    fi
+    while true; do
+        read -r -p 'PiTakt username [admin]: ' answer
+        username=${answer:-admin}
+        [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] && break
+        printf 'Use 1–64 letters, digits, dots, underscores or hyphens.\n' >&2
+    done
+    while true; do
+        read -rs -p 'PiTakt password (12–256 bytes, Enter to generate one): ' entered
+        printf '\n'
+        [[ -z "$entered" ]] && break
+        if ((${#entered} < 12 || ${#entered} > 256)); then
+            printf 'Password must be between 12 and 256 bytes. Try again.\n' >&2
+            continue
+        fi
+        read -rs -p 'Repeat password: ' confirmed
+        printf '\n'
+        if [[ "$entered" == "$confirmed" ]]; then
+            password=$entered
+            break
+        fi
+        printf 'Passwords did not match. Try again.\n' >&2
+    done
+}
+
 if [[ ! -e "$profile/credentials.toml" ]]; then
+    username=admin
+    password=
+    if "$interactive"; then prompt_profile; fi
     printf '\nInitializing the private PiTakt profile...\n'
-    "$binary" init --data-dir "$profile" --port "$port" \
-        --lan-host "$lan_host" --lan-name "$lan_name" --lan-tls-port "$tls_port"
+    init_args=(init --data-dir "$profile" --port "$port" --username "$username"
+        --lan-host "$lan_host" --lan-name "$lan_name" --lan-tls-port "$tls_port")
+    if [[ -n "$password" ]]; then
+        printf '%s' "$password" | "$binary" "${init_args[@]}" --password-stdin
+    else
+        "$binary" "${init_args[@]}"
+    fi
+    unset password
 else
     printf '\nUsing the existing configuration and account in %s.\n' "$profile"
 fi

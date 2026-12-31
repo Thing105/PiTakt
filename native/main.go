@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"crypto/pbkdf2"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -33,6 +30,15 @@ import (
 
 const cookieName = "pitakt_session"
 
+var version = "vXX.XX"
+
+func (app *application) logicalCPUs() int {
+	if latest := app.current.Load(); latest != nil && len(latest.cores) > 0 {
+		return len(latest.cores)
+	}
+	return runtime.NumCPU()
+}
+
 type session struct {
 	expiry, window time.Time
 	requests       int
@@ -43,6 +49,7 @@ type session struct {
 type application struct {
 	c                       settings
 	auth                    credentials
+	cookieScope             string
 	dir, assets             string
 	current                 atomic.Pointer[reading]
 	mu                      sync.Mutex
@@ -93,15 +100,16 @@ func input(w http.ResponseWriter, r *http.Request) (map[string]string, bool) {
 	return result, true
 }
 
-func sessionCookieName(r *http.Request) string {
+func (app *application) sessionCookieName(r *http.Request) string {
+	name := cookieName + app.cookieScope
 	if r.TLS != nil {
-		return "__Host-" + cookieName
+		return "__Host-" + name
 	}
-	return cookieName
+	return name
 }
 
-func token(r *http.Request) string {
-	c, err := r.Cookie(sessionCookieName(r))
+func (app *application) token(r *http.Request) string {
+	c, err := r.Cookie(app.sessionCookieName(r))
 	if err != nil {
 		return ""
 	}
@@ -112,7 +120,7 @@ func token(r *http.Request) string {
 }
 
 func (app *application) cookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookieName(r), Value: token, Path: "/", MaxAge: maxAge, HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: app.sessionCookieName(r), Value: token, Path: "/", MaxAge: maxAge, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: app.c.Secure || r.TLS != nil})
 }
 
@@ -146,7 +154,7 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 			changed = changed || s.remembered
 		}
 	}
-	current := token(r)
+	current := app.token(r)
 	changed = changed || sessions[current].remembered
 	delete(sessions, current)
 	if len(sessions) >= sessionLimit {
@@ -184,7 +192,7 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 
 func (app *application) authorize(w http.ResponseWriter, r *http.Request) bool {
 	now := time.Now()
-	key := token(r)
+	key := app.token(r)
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	known, ok := app.sessions[key]
@@ -219,7 +227,7 @@ func (app *application) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	if _, active := app.sessions[token(r)]; !active {
+	if _, active := app.sessions[app.token(r)]; !active {
 		reject(w, 401)
 		return
 	}
@@ -233,30 +241,38 @@ func (app *application) changePassword(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
-	password := body["password"]
-	if len(password) < 12 || len(password) > 256 {
+	username, password := body["username"], body["password"]
+	if username == "" && password == "" || username != "" && !validUsername(username) ||
+		password != "" && !validNewPassword(password) {
 		reject(w, 400)
 		return
 	}
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		reject(w, 503)
-		return
-	}
-	sum, err := pbkdf2.Key(sha256.New, password, salt, 600000, 32)
-	if err != nil {
-		reject(w, 503)
-		return
-	}
 	next := app.auth
-	next.Hash = hex.EncodeToString(salt) + "$" + hex.EncodeToString(sum)
-	if err = app.storeCredentials(next); err != nil {
+	if username != "" {
+		next.Username = username
+	}
+	if password != "" {
+		hash, err := hashPassword(password)
+		if err != nil {
+			reject(w, 503)
+			return
+		}
+		next.Hash = hash
+	}
+	if next == app.auth {
+		reject(w, 400)
+		return
+	}
+	if next.InstallationID == "" {
+		next.InstallationID = app.cookieScopeID()
+	}
+	if app.storeCredentials(next) != nil {
 		reject(w, 503)
 		return
 	}
 	app.auth = next
 	clear(app.sessions)
-	_ = app.saveRemembered(app.sessions)
+	_ = app.saveRemembered(nil)
 	app.cookie(w, r, "", -1)
 	jsonResponse(w, 200, object{"ok": true})
 }
@@ -295,6 +311,9 @@ func (app *application) handler() http.Handler {
 	mux.HandleFunc("GET /api/services/process", app.serviceForProcess)
 	mux.HandleFunc("POST /api/services/watch", app.watchService)
 	mux.HandleFunc("POST /api/password", app.changePassword)
+	mux.HandleFunc("GET /api/history/extrema", app.historyExtrema)
+	mux.HandleFunc("POST /api/history/clear", app.clearHistory)
+	mux.HandleFunc("GET /api/history/export", app.exportHistory)
 	mux.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := input(w, r); !ok {
 			return
@@ -303,7 +322,7 @@ func (app *application) handler() http.Handler {
 			return
 		}
 		app.mu.Lock()
-		key := token(r)
+		key := app.token(r)
 		if app.sessions[key].remembered {
 			sessions := maps.Clone(app.sessions)
 			delete(sessions, key)
@@ -345,7 +364,7 @@ func (app *application) handler() http.Handler {
 			interval = preferences.Interval
 			automatic, configuredRules = preferences.Automatic, preferences.Rules
 		}
-		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "ntfy_alert_test": alertTest, "package_updates": app.updates.Load()}
+		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "ntfy_alert_test": alertTest, "package_updates": app.updates.Load(), "version": version}
 		if state != "disabled" && automatic {
 			limits := make(map[string]int, len(configuredRules))
 			for key, rule := range configuredRules {
@@ -373,10 +392,7 @@ func (app *application) handler() http.Handler {
 			jsonResponse(w, 200, object{"enabled": false, "fields": []string{}, "rows": [][]any{}})
 			return
 		}
-		select {
-		case app.historySlot <- struct{}{}:
-		default:
-			reject(w, 429)
+		if !app.acquireHistory(w) {
 			return
 		}
 		defer func() { <-app.historySlot }()
@@ -387,11 +403,7 @@ func (app *application) handler() http.Handler {
 			payload["cores"], err = app.history.queryCores(ctx, window)
 		}
 		if err == nil && r.URL.Query().Get("services") == "1" {
-			logicalCPUs := runtime.NumCPU()
-			if latest := app.current.Load(); latest != nil && len(latest.cores) > 0 {
-				logicalCPUs = len(latest.cores)
-			}
-			payload["services"], err = app.history.queryServices(ctx, payload, app.watchedUnits(), logicalCPUs)
+			payload["services"], err = app.history.queryServices(ctx, payload, app.watchedUnits(), app.logicalCPUs())
 		}
 		if err != nil {
 			reject(w, 503)
@@ -437,6 +449,8 @@ func run() error {
 	lanName := flag.String("lan-name", "", "Optional DNS hostname for HTTPS setup during init")
 	lanTLSPort := flag.Int("lan-tls-port", 8766, "LAN HTTPS port for setup during init")
 	setupPort := flag.Int("port", 8765, "Dashboard port for setup during init")
+	setupUsername := flag.String("username", "admin", "Account name for setup during init")
+	setupPassword := flag.Bool("password-stdin", false, "Read the initial password from standard input")
 	args := os.Args[1:]
 	action := "serve"
 	if len(args) > 0 && (args[0] == "init" || args[0] == "serve" || args[0] == "info") {
@@ -454,7 +468,15 @@ func run() error {
 		return errors.New("usage: pitakt-native [init|serve|info] [--data-dir directory]")
 	}
 	if action == "init" {
-		return initialize(*dir, os.Stdout, settings{LANHost: *lanHost, LANName: *lanName, LANTLSPort: *lanTLSPort, Port: *setupPort})
+		options := setupAccount{username: *setupUsername}
+		if *setupPassword {
+			password, err := io.ReadAll(io.LimitReader(os.Stdin, 257))
+			if err != nil || !validNewPassword(string(password)) {
+				return errors.New("password must be between 12 and 256 bytes")
+			}
+			options.password = string(password)
+		}
+		return initializeAccount(*dir, os.Stdout, settings{LANHost: *lanHost, LANName: *lanName, LANTLSPort: *lanTLSPort, Port: *setupPort}, options)
 	}
 	if action == "info" {
 		return installationInfo(*dir, os.Stdout)
@@ -476,6 +498,7 @@ func run() error {
 	defer cancel()
 	app := &application{c: c, auth: auth, dir: *dir, assets: *assets, serverCtx: ctx,
 		sessions: make(map[string]session), historySlot: make(chan struct{}, 1)}
+	app.cookieScope = "-" + app.cookieScopeID()
 	app.loadRemembered()
 	handler := app.handler()
 	port := strconv.Itoa(c.Port)

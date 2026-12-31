@@ -33,8 +33,9 @@ type settings struct {
 	SessionMinutes int `toml:"session_minutes"`
 	Top            int
 	Services       []string
-	ShowGPU        bool `toml:"show_gpu"`
-	ShowGRAM       bool `toml:"show_gram"`
+	ShowGPU        bool   `toml:"show_gpu"`
+	ShowGRAM       bool   `toml:"show_gram"`
+	ExtremaRange   string `toml:"extrema_range"`
 	Modules        struct{ Processes, Threads, Services, Network, Firmware bool }
 	History        struct {
 		Enabled, Cores bool
@@ -57,9 +58,10 @@ type rule struct {
 }
 
 type credentials struct {
-	Username string `toml:"username"`
-	Hash     string `toml:"hash"`
-	Token    string `toml:"token"`
+	Username       string `toml:"username"`
+	Hash           string `toml:"hash"`
+	Token          string `toml:"token"`
+	InstallationID string `toml:"installation_id,omitempty"`
 }
 
 const systemFieldCount = 7
@@ -68,6 +70,11 @@ var fields = []string{"cpu", "temperature", "ram", "swap", "disk", "download", "
 var topicPattern = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 var tokenPattern = regexp.MustCompile("^[A-Za-z0-9._~-]{0,256}$")
 var unitPattern = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_@.:-]{0,180}[.]service$")
+var usernamePattern = regexp.MustCompile("^[A-Za-z0-9_.-]{1,64}$")
+var installationIDPattern = regexp.MustCompile("^[0-9a-f]{32}$")
+
+func validUsername(value string) bool    { return usernamePattern.MatchString(value) }
+func validNewPassword(value string) bool { return len(value) >= 12 && len(value) <= 256 }
 
 func decode(path string, target any) error {
 	file, err := os.Open(path)
@@ -137,6 +144,9 @@ func loadSettings(dir string) (settings, credentials, error) {
 	salt, sum := splitHash(auth.Hash)
 	if strings.TrimSpace(auth.Username) == "" || len(salt) != 16 || len(sum) != 32 {
 		return c, auth, errors.New("invalid account configuration")
+	}
+	if c.ExtremaRange != "" && !validExtremaRange(c.ExtremaRange) {
+		return c, auth, errors.New("invalid min and max range")
 	}
 	return c, auth, nil
 }

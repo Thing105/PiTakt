@@ -21,6 +21,7 @@ type dashboardSettings struct {
 	HistoryInterval int             `json:"history_interval"`
 	Retention       int             `json:"retention"`
 	HistoryFields   []string        `json:"history_fields"`
+	ExtremaRange    string          `json:"extrema_range"`
 	RecordCores     bool            `json:"record_cores"`
 	ShowGPU         bool            `json:"show_gpu"`
 	ShowGRAM        bool            `json:"show_gram"`
@@ -41,12 +42,16 @@ func dashboardFrom(c settings) dashboardSettings {
 	return dashboardSettings{
 		Interval: c.Interval, Services: c.Services, HistoryEnabled: c.History.Enabled,
 		HistoryInterval: c.History.Interval, Retention: c.History.Days, HistoryFields: c.History.Fields,
-		RecordCores: c.History.Cores, ShowGPU: c.ShowGPU, ShowGRAM: c.ShowGRAM,
+		ExtremaRange: c.ExtremaRange,
+		RecordCores:  c.History.Cores, ShowGPU: c.ShowGPU, ShowGRAM: c.ShowGRAM,
 		Automatic: c.Ntfy.Automatic, Recovery: c.Ntfy.Recovery, Rules: rules,
 	}
 }
 
 func (d dashboardSettings) apply(c *settings) error {
+	if d.ExtremaRange != "" && !validExtremaRange(d.ExtremaRange) {
+		return errors.New("invalid min and max range")
+	}
 	if d.Interval < 1 || d.Interval > 300 || d.HistoryInterval < 5 || d.HistoryInterval > 86400 ||
 		d.HistoryEnabled && d.HistoryInterval < d.Interval || d.Retention < 1 || d.Retention > 365 ||
 		len(d.Services) > 16 || len(d.HistoryFields) > len(fields) || len(d.Rules) > 8 ||
@@ -82,6 +87,7 @@ func (d dashboardSettings) apply(c *settings) error {
 	}
 	c.Interval, c.Services = d.Interval, d.Services
 	c.ShowGPU, c.ShowGRAM = d.ShowGPU, d.ShowGRAM
+	c.ExtremaRange = d.ExtremaRange
 	if len(d.Services) > 0 {
 		c.Modules.Services = true
 	}
