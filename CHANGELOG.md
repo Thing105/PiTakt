@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Build and test downloadable Linux ARM64 and AMD64 installer bundles in GitHub Actions.
 - Resolve a watched process to its own systemd user unit when available.
 - Show process, thread and watched-service CPU as a share of total CPU capacity in live views and history.
 - Toggle service monitoring from the process list and keep the state in sync with Settings.

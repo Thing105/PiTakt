@@ -32,8 +32,15 @@ jobs:
         run: |
           python scripts/browser_smoke.py --quick
           python scripts/browser_smoke.py --quick --history --ntfy
-  native-prototype:
-    runs-on: ubuntu-24.04
+  native-wheel:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     defaults:
       run:
         working-directory: native
@@ -45,15 +52,39 @@ jobs:
           cache-dependency-path: native/go.sum
       - run: go test ./...
       - run: go vet ./...
-      - run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/pitakt-linux-arm64 .
-      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/pitakt-linux-amd64 .
+      - name: Build native binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/pitakt" .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Package wheel and installer
+        id: wheel
+        working-directory: .
+        env:
+          WHEEL_ARCH: ${{ matrix.arch }}
+        run: |
+          bundle="$RUNNER_TEMP/pitakt-wheel"
+          wheel=$(python scripts/build_native_wheel.py --arch "$WHEEL_ARCH" --binary "$RUNNER_TEMP/pitakt" --output "$bundle")
+          cp scripts/install.sh "$bundle/"
+          printf 'path=%s\nbundle=%s\n' "$wheel" "$bundle" >> "$GITHUB_OUTPUT"
       - name: Install and start the native wheel offline
         working-directory: .
+        env:
+          WHEEL_PATH: ${{ steps.wheel.outputs.path }}
         run: |
-          wheel=$(python scripts/build_native_wheel.py --arch amd64 --binary /tmp/pitakt-linux-amd64 --output "$RUNNER_TEMP/pitakt-wheel")
-          python -m venv .native-build/wheel-test
-          .native-build/wheel-test/bin/python -m pip install --no-index --no-deps "$wheel"
-          python scripts/smoke_native_install.py --command "$PWD/.native-build/wheel-test/bin/pitakt-native"
+          venv="$RUNNER_TEMP/pitakt-wheel-test"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-index --no-deps "$WHEEL_PATH"
+          python scripts/smoke_native_install.py --command "$venv/bin/pitakt-native"
+      - name: Upload preview bundle
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pitakt-linux-${{ matrix.arch }}
+          path: ${{ steps.wheel.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 30

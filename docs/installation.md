@@ -33,6 +33,20 @@ address stable. Use `--port` or `--lan-tls-port` to choose other unprivileged po
 
 ## Install with a built wheel
 
+Open [GitHub Actions](https://github.com/Thing105/PiTakt/actions/workflows/ci.yml?query=branch%3Adevelop)
+while signed in with repository access. Open the latest successful run on
+`develop` and download **pitakt-linux-arm64** for 64-bit Raspberry Pi OS
+or **pitakt-linux-amd64** for x86-64 Linux. Each ZIP contains the wheel
+and its matching installer and is available for 30 days.
+
+Extract the ZIP on the target machine and run this from the extracted folder:
+
+```sh
+bash install.sh --wheel ./pitakt_native-*.whl
+```
+
+### Use a separately supplied wheel
+
 Go is only needed on the build machine. Use the wheel for the target
 architecture through the same installer:
 
