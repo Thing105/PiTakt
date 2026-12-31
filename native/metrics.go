@@ -40,7 +40,7 @@ type taskRow struct {
 	Watched string   `json:"watched,omitempty"`
 }
 type sampler struct {
-	last                               time.Time
+	last, lastProcesses                time.Time
 	cpus                               map[string][]uint64
 	tasks                              map[taskID]uint64
 	network                            map[string][2]uint64
@@ -211,12 +211,14 @@ func frequency() *float64 {
 	return fp(total / float64(count))
 }
 
-func (s *sampler) interfaces(seconds float64) ([]object, *float64, *float64) {
+func (s *sampler) interfaces(seconds float64, details bool) ([]object, *float64, *float64) {
 	out := []object{}
 	info := map[string]net.Interface{}
-	list, _ := net.Interfaces()
-	for _, nic := range list {
-		info[nic.Name] = nic
+	if details {
+		list, _ := net.Interfaces()
+		for _, nic := range list {
+			info[nic.Name] = nic
+		}
 	}
 	current := map[string][2]uint64{}
 	var download, upload *float64
@@ -233,16 +235,6 @@ func (s *sampler) interfaces(seconds float64) ([]object, *float64, *float64) {
 		}
 		rx, tx := number(f[0]), number(f[8])
 		current[name] = [2]uint64{rx, tx}
-		nic := info[name]
-		addresses := []string{}
-		addrs, _ := nic.Addrs()
-		for _, addr := range addrs {
-			ip, _, _ := strings.Cut(addr.String(), "/")
-			if address := net.ParseIP(ip); address != nil && address.To4() == nil && address.IsLinkLocalUnicast() {
-				ip += "%" + name
-			}
-			addresses = append(addresses, ip)
-		}
 		var down, up *float64
 		if old, found := s.network[name]; found && seconds > 0 {
 			if rx >= old[0] {
@@ -260,8 +252,20 @@ func (s *sampler) interfaces(seconds float64) ([]object, *float64, *float64) {
 				*upload += *up
 			}
 		}
-		out = append(out, object{"name": name, "up": nic.Flags&net.FlagUp != 0, "addresses": addresses,
-			"rx": rx, "tx": tx, "download": down, "upload": up})
+		if details {
+			nic := info[name]
+			addresses := []string{}
+			addrs, _ := nic.Addrs()
+			for _, addr := range addrs {
+				ip, _, _ := strings.Cut(addr.String(), "/")
+				if address := net.ParseIP(ip); address != nil && address.To4() == nil && address.IsLinkLocalUnicast() {
+					ip += "%" + name
+				}
+				addresses = append(addresses, ip)
+			}
+			out = append(out, object{"name": name, "up": nic.Flags&net.FlagUp != 0, "addresses": addresses,
+				"rx": rx, "tx": tx, "download": down, "upload": up})
+		}
 	}
 	s.network = current
 	return out, download, upload
@@ -368,7 +372,7 @@ func command(path string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (s *sampler) sample(c settings) reading {
+func (s *sampler) sample(c settings, dashboard bool) reading {
 	now := time.Now()
 	seconds := now.Sub(s.last).Seconds()
 	if s.last.IsZero() {
@@ -396,7 +400,16 @@ func (s *sampler) sample(c settings) reading {
 	_ = syscall.Statfs(c.Mount, &fs)
 	size := uint64(fs.Frsize)
 	free, used := fs.Bavail*size, subtract(fs.Blocks, fs.Bfree)*size
-	rows, count, threadCount, processList := s.processes(c, seconds, len(cores))
+	var rows object
+	var count, threadCount int
+	var processList []taskRow
+	if dashboard {
+		rows, count, threadCount, processList = s.processes(c, now.Sub(s.lastProcesses).Seconds(), len(cores))
+		s.lastProcesses = now
+	} else {
+		s.tasks = nil
+		rows = object{"cpu": []taskRow{}, "ram": []taskRow{}, "threads": []taskRow{}}
+	}
 	load := []float64{0, 0, 0}
 	if f := strings.Fields(read("/proc/loadavg")); len(f) >= 3 {
 		for i := range load {
@@ -410,7 +423,7 @@ func (s *sampler) sample(c settings) reading {
 	network := []object{}
 	var down, up *float64
 	if c.Modules.Network {
-		network, down, up = s.interfaces(seconds)
+		network, down, up = s.interfaces(seconds, dashboard)
 	}
 	if c.Modules.Firmware && s.firmware != "" && now.Sub(s.lastFirmware) >= 10*time.Second {
 		s.lastFirmware = now

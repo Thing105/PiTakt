@@ -1,5 +1,43 @@
 # Development measurements
 
+## Standby with SQLite on Raspberry Pi 4
+
+The standby runs used an isolated ARM64 process on the same 1 GiB Raspberry
+Pi 4 and Debian 13 system below. Each measured 120 seconds after an
+eight-second warm-up with zero authenticated clients, five-second
+sampling, 60-second SQLite recording, core history and seven watched
+services. CPU percentages refer to one logical core.
+
+| Variant | Mean CPU |
+| --- | ---: |
+| Reference `4805091` | 5.23% |
+| On-demand APT scan | 5.26% |
+| On-demand APT scan and dashboard details | 2.20% |
+| On-demand APT scan and two Go scheduler slots | 1.15% |
+| On-demand APT scan and details with two Go scheduler slots | 0.29% |
+| Final build with the same defaults | 0.53% |
+
+Go's background garbage-collection workers accounted for 58% of sampled
+CPU time in a separate reference profile covering startup and standby.
+The process scan was the costliest part of the sampler and accounted for
+9% of sampled CPU time directly. The ARM64 build limits default Go
+scheduler parallelism to two slots and honors an explicit
+`GOMAXPROCS` setting. An authenticated dashboard poll requests process
+details and interface addresses for subsequent sampling ticks. The APT
+check starts on demand and caches the result for one hour.
+
+The final standby run reached 15,056 KiB sampled RSS and 0 KiB process
+swap. It added two system, core and frequency samples and 14 watched
+service samples. SQLite returned `ok` for its integrity check. Core
+and service sampling, network-rate counters, throttle observations and
+automatic alert checks use the regular sampling schedule.
+
+In a 70-second test with no frontend polling, synthetic transitions
+delivered 40 alerts and 32 recoveries to each local HTTPS destination
+(ntfy and custom API). SQLite recorded 14 new system samples. A
+separate 70-second combined-load run with two scheduler slots reached
+19,640 KiB peak RSS and 0 KiB process swap.
+
 ## Five-minute full-load benchmark
 
 The test ran on a Raspberry Pi 4 Model B Rev 1.5 with four ARM64 cores,

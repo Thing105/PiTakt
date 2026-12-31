@@ -20,25 +20,41 @@ type packageUpdates struct {
 	State   string `json:"state"`
 }
 
-func (app *application) checkUpdates(ctx context.Context) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
+func (u *packageUpdates) needsRefresh(now time.Time) bool {
+	return u == nil || now.Unix()-u.Checked >= int64(time.Hour/time.Second)
+}
+
+func (app *application) requestUpdates() *packageUpdates {
+	current := app.updates.Load()
+	if current.needsRefresh(time.Now()) {
+		select {
+		case app.updateRequests <- struct{}{}:
+		default:
+		}
+	}
+	return current
+}
+
+func (app *application) checkUpdates(ctx context.Context, count func(context.Context, string, string) (int, error)) {
 	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-app.updateRequests:
+		}
+		if ctx.Err() != nil || !app.updates.Load().needsRefresh(time.Now()) {
+			continue
+		}
 		check, cancel := context.WithTimeout(ctx, 25*time.Second)
-		count, err := countAPTUpdates(check, "/var/lib/dpkg/status", "/var/lib/apt/lists")
+		available, err := count(check, "/var/lib/dpkg/status", "/var/lib/apt/lists")
 		cancel()
-		result := packageUpdates{Count: count, Checked: time.Now().Unix(), State: "ready"}
+		result := packageUpdates{Count: available, Checked: time.Now().Unix(), State: "ready"}
 		if errors.Is(err, os.ErrNotExist) {
 			result.State = "unsupported"
 		} else if err != nil {
 			result.State = "unavailable"
 		}
 		app.updates.Store(&result)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
 	}
 }
 

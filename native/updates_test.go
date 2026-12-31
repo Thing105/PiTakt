@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestDebianVersionOrdering(t *testing.T) {
@@ -61,5 +62,81 @@ Version: 2.0
 	count, err := countAPTUpdates(context.Background(), status, path)
 	if err != nil || count != 1 {
 		t.Fatalf("got %d updates, error %v", count, err)
+	}
+}
+
+func TestPackageUpdateScanFollowsLiveDemand(t *testing.T) {
+	app := &application{updateRequests: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := make(chan struct{}, 1)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.checkUpdates(ctx, func(ctx context.Context, _, _ string) (int, error) {
+			select {
+			case calls <- struct{}{}:
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+			select {
+			case <-release:
+				return 3, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case <-calls:
+		t.Fatal("package scan started without a live request")
+	case <-time.After(25 * time.Millisecond):
+	}
+	if app.requestUpdates() != nil {
+		t.Fatal("expected an empty cache on the first request")
+	}
+	waitForScan := func() {
+		t.Helper()
+		select {
+		case <-calls:
+		case <-time.After(time.Second):
+			t.Fatal("live request did not trigger a scan")
+		}
+	}
+	waitForScan()
+	for range 10 {
+		app.requestUpdates()
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for app.updates.Load() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := app.requestUpdates(); got == nil || got.Count != 3 || got.State != "ready" {
+		t.Fatalf("unexpected cached result: %+v", got)
+	}
+	select {
+	case <-calls:
+		t.Fatal("live requests duplicated a scan before its cache expired")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	stale := &packageUpdates{Checked: time.Now().Add(-time.Hour).Unix()}
+	app.updates.Store(stale)
+	if app.requestUpdates() != stale {
+		t.Fatal("expected the previous result while a scan was pending")
+	}
+	waitForScan()
+}
+
+func TestPackageUpdateRefreshBoundary(t *testing.T) {
+	now := time.Unix(4000, 0)
+	if (&packageUpdates{Checked: 401}).needsRefresh(now) || !(&packageUpdates{Checked: 400}).needsRefresh(now) {
+		t.Fatal("package update cache should expire after one hour")
 	}
 }

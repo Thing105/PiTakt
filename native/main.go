@@ -58,6 +58,7 @@ type application struct {
 	cookieScope               string
 	dir, assets               string
 	current                   atomic.Pointer[reading]
+	dashboardSeen             atomic.Pointer[time.Time]
 	mu                        sync.Mutex
 	sessions                  map[string]session
 	nextLogin, nextPassword   time.Time
@@ -68,6 +69,7 @@ type application struct {
 	webhook                   atomic.Pointer[webhookRuntime]
 	nextTest, nextWebhookTest time.Time
 	updates                   atomic.Pointer[packageUpdates]
+	updateRequests            chan struct{}
 	preferences               sync.Mutex
 	discovery                 sync.Mutex
 	livePrefs                 atomic.Pointer[dashboardSettings]
@@ -365,6 +367,7 @@ func (app *application) handler() http.Handler {
 		if !app.authorize(w, r) {
 			return
 		}
+		app.observeDashboard()
 		current := app.current.Load()
 		if current == nil {
 			reject(w, 503)
@@ -387,7 +390,7 @@ func (app *application) handler() http.Handler {
 			interval = preferences.Interval
 			automatic, configuredRules = preferences.Automatic, preferences.Rules
 		}
-		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "ntfy_alert_test": alertTest, "package_updates": app.updates.Load(), "version": version}
+		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "ntfy_alert_test": alertTest, "package_updates": app.requestUpdates(), "version": version}
 		if webhook := app.webhook.Load(); webhook != nil && webhook.notifier != nil {
 			payload["webhook_test"] = webhook.notifier.status()
 			deliveryEnabled = true
@@ -538,6 +541,10 @@ func run() error {
 	if *assets == "" {
 		return errors.New("pass --assets-dir when running an unpackaged build")
 	}
+	if runtime.GOARCH == "arm64" && os.Getenv("GOMAXPROCS") == "" {
+		// Keep scheduler memory overhead low within the ARM64 Go memory budget.
+		runtime.GOMAXPROCS(min(2, runtime.GOMAXPROCS(0)))
+	}
 	if os.Getenv("GOMEMLIMIT") == "" {
 		limitMiB := int64(10)
 		if runtime.GOARCH == "arm64" {
@@ -555,7 +562,7 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	app := &application{c: c, auth: auth, dir: *dir, assets: *assets, serverCtx: ctx,
-		sessions: make(map[string]session), historySlot: make(chan struct{}, 1)}
+		sessions: make(map[string]session), historySlot: make(chan struct{}, 1), updateRequests: make(chan struct{}, 1)}
 	app.cookieScope = "-" + app.cookieScopeID()
 	app.loadRemembered()
 	handler := app.handler()
@@ -630,7 +637,7 @@ func run() error {
 		return err
 	}
 	app.activateWebhook(webhookProfile)
-	go app.checkUpdates(ctx)
+	go app.checkUpdates(ctx, countAPTUpdates)
 	sampler := newSampler()
 	ntfyRules, webhookRules := rules{state: make(map[string]*ruleState)}, rules{state: make(map[string]*ruleState)}
 	done := make(chan struct{})
@@ -659,7 +666,7 @@ func run() error {
 				active.Ntfy.Automatic, active.Ntfy.Recovery, active.Rules = preferences.Automatic, preferences.Recovery, preferences.Rules
 				applied = preferences
 			}
-			current := sampler.sample(active)
+			current := sampler.sample(active, app.dashboardActive(time.Now(), active.Interval))
 			app.current.Store(&current)
 			if next := app.ntfy.Load(); next != publisher {
 				clear(ntfyRules.state)

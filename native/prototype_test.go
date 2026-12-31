@@ -73,14 +73,30 @@ func TestSampleShapeOnLinux(t *testing.T) {
 	cfg.Modules.Threads = true
 	cfg.Modules.Network = true
 	s := newSampler()
-	s.sample(cfg)
-	r := s.sample(cfg)
+	s.sample(cfg, true)
+	r := s.sample(cfg, true)
 	body := r.body
 	if body["cpu"] == nil || len(body["cores"].([]*float64)) == 0 || r.values["ram"] == nil {
 		t.Fatal("missing resource metrics")
 	}
 	if len(body["top"].(object)["threads"].([]taskRow)) == 0 {
 		t.Fatal("missing thread metrics")
+	}
+	standby := s.sample(cfg, false)
+	if len(standby.processList) != 0 || len(standby.body["network"].([]object)) != 0 || s.tasks != nil {
+		t.Fatal("standby collected dashboard-only details")
+	}
+	if standby.values["cpu"] == nil || standby.values["ram"] == nil || len(standby.cores) != len(r.cores) {
+		t.Fatal("standby omitted recorded resource metrics")
+	}
+	resumed := s.sample(cfg, true)
+	if len(resumed.processList) == 0 {
+		t.Fatal("dashboard did not resume process collection")
+	}
+	for _, row := range resumed.processList {
+		if row.CPU != nil {
+			t.Fatal("dashboard reused process counters across standby")
+		}
 	}
 }
 

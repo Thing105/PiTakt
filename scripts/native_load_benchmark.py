@@ -77,7 +77,7 @@ func benchmarkReading(current *reading, units []string) {
 def build(output, arch):
     source = ROOT / "native/main.go"
     text = source.read_text()
-    hook = "current := sampler.sample(active)"
+    hook = "current := sampler.sample(active, app.dashboardActive(time.Now(), active.Interval))"
     assert text.count(hook) == 1
     with tempfile.TemporaryDirectory(prefix="pitakt-bench-build-") as directory:
         overlay = Path(directory)
