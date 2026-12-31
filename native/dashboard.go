@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type dashboardSettings struct {
@@ -217,10 +218,21 @@ func (app *application) watchService(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, object{"services": d.Services})
 }
 
+func (app *application) observeDashboard() {
+	now := time.Now()
+	app.dashboardSeen.Store(&now)
+}
+
+func (app *application) dashboardActive(now time.Time, interval int) bool {
+	lastSeen := app.dashboardSeen.Load()
+	return lastSeen != nil && now.Sub(*lastSeen) < time.Duration(max(15, 3*interval))*time.Second
+}
+
 func (app *application) processPage(w http.ResponseWriter, r *http.Request) {
 	if !app.authorize(w, r) {
 		return
 	}
+	app.observeDashboard()
 	current := app.current.Load()
 	if current == nil {
 		reject(w, 503)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make the whole CPU and CPU cores cards clickable, give the desktop core meters more room, and use slim scrollbars with transparent tracks.
+- Reduce ARM64 standby CPU use by limiting Go scheduler overhead and collecting process details, interface addresses and package updates on dashboard demand.
 - Queue automatic alerts before history writes and retry admission when a destination's queue is full.
 - Reuse unchanged History snapshots and notification connections, and reduce allocation churn in SQLite export and service charts.
 - Add ntfy app store links with offline QR codes and an independent custom JSON API destination for alerts.

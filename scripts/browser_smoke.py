@@ -174,6 +174,7 @@ def main():
                             download=0,
                             upload=0,
                             disk=25,
+                            cores=[18, 54, 91, 32],
                             storage={
                                 "free": 3 << 30,
                                 "used": 1 << 30,
@@ -344,9 +345,32 @@ def main():
                         "performance.getEntriesByType('resource').map(e => e.name)"
                     )
                 )
-                page.locator(".metric[data-metric=cpu] button").click()
+                cpu_card = page.locator(".metric[data-metric=cpu]")
+                cpu_toggle = cpu_card.locator("button")
+                cpu_card.click(position={"x": 4, "y": 4})
+                expect(cpu_toggle).to_have_attribute("aria-expanded", "true")
+                cpu_toggle.press("Space")
+                expect(cpu_toggle).to_have_attribute("aria-expanded", "false")
+                cpu_card.click(position={"x": 4, "y": 4})
                 page.locator(".metric[data-metric=ram] button").click()
-                page.locator("#core-panel button").click()
+                meters = page.locator("#core-panel .core-meter")
+                if args.native_bin:
+                    expect(meters).to_have_count(4)
+                assert meters.first.bounding_box()["height"] >= 100
+                assert page.evaluate("""() => {
+                    const scrollers = [document.documentElement, ...document.querySelectorAll(
+                        ".history-scroll, .table-wrap, #interfaces, #services"
+                    )];
+                    return scrollers.every(element => {
+                        const style = getComputedStyle(element);
+                        return style.scrollbarWidth === "thin"
+                            && style.scrollbarColor.endsWith("rgba(0, 0, 0, 0)");
+                    });
+                }""")
+                meters.first.click()
+                expect(page.locator("#core-panel button")).to_have_attribute(
+                    "aria-expanded", "true"
+                )
                 expect(
                     page.get_by_role("img", name="CPU chart", exact=True)
                 ).to_be_visible(timeout=5000)
@@ -371,6 +395,8 @@ def main():
                     return cores.right < details.left && cores.height === details.height;
                 }""")
                 cpu = page.get_by_role("img", name="CPU chart", exact=True)
+                cpu.click()
+                expect(cpu_toggle).to_have_attribute("aria-expanded", "true")
                 cpu.focus()
                 cpu.press("ArrowRight")
                 expect(page.locator("#card-chart-cpu .chart-readout")).to_contain_text(
