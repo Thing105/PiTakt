@@ -5,6 +5,13 @@ systems. It shows live CPU, temperatures, memory, storage, network interfaces,
 processes and systemd services. It records configurable SQLite history locally
 and can send alerts and recoveries through ntfy or a custom HTTP API.
 
+<p align="center">
+  <a href="docs/images/monitor-desktop-dark.png"><img src="docs/images/monitor-desktop-dark.png" width="69%" alt="PiTakt on desktop in dark mode with history charts, CPU cores and service status"></a>
+  <a href="docs/images/monitor-mobile.png"><img src="docs/images/monitor-mobile.png" width="29%" alt="PiTakt on a phone in light mode with CPU history, temperature and memory"></a>
+</p>
+
+The screenshots show a demo system with simulated readings.
+
 ## Quick install
 
 On 64-bit Raspberry Pi OS or another ARM64 or x86-64 Linux system, open a
