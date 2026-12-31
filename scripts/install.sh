@@ -4,12 +4,12 @@ umask 077
 
 usage() {
     cat <<'HELP'
-Usage: bash scripts/install.sh [--wheel PATH_OR_HTTPS_URL]
+Usage: bash install.sh [--release | --release-tag vX.Y.Z | --wheel PATH_OR_HTTPS_URL]
        [--lan-host PRIVATE_IPV4] [--lan-name HOSTNAME]
-       [--port PORT] [--lan-tls-port PORT] [--instance NAME] [--non-interactive]
+       [--port PORT] [--lan-tls-port PORT] [--instance NAME] [--update] [--non-interactive]
 
-Build from this checkout when --wheel is omitted, or install a prebuilt
-Linux ARM64 or AMD64 wheel with pip. Start PiTakt as a systemd user service.
+Install a GitHub Release wheel with pip, or build from a source checkout.
+Use --update for an existing installer-managed service.
 The default instance is pitakt-native. Interactive setup suggests LAN and
 account settings. Non-interactive setup is local-only without --lan-host.
 HELP
@@ -18,6 +18,9 @@ HELP
 fail() { printf 'PiTakt: %s\n' "$*" >&2; exit 1; }
 
 wheel=
+release=false
+release_tag=
+updating=false
 lan_host=
 lan_name=
 port=8765
@@ -28,11 +31,14 @@ interactive=false
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
+        --release) release=true; shift ;;
+        --update) updating=true; shift ;;
         --non-interactive) interactive=false; shift ;;
-        --wheel|--lan-host|--lan-name|--port|--lan-tls-port|--instance)
+        --wheel|--release-tag|--lan-host|--lan-name|--port|--lan-tls-port|--instance)
             (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "Missing value for $1."
             case "$1" in
                 --wheel) wheel=$2 ;;
+                --release-tag) release=true; release_tag=$2 ;;
                 --lan-host) lan_host=$2 ;;
                 --lan-name) lan_name=$2 ;;
                 --port) port=$2 ;;
@@ -49,14 +55,14 @@ done
 ((10#$port >= 1024 && 10#$port <= 65535 && 10#$tls_port >= 1024 && 10#$tls_port <= 65535)) ||
     fail "Use unprivileged ports from 1024 to 65535."
 [[ -z "$lan_name" || -n "$lan_host" ]] || fail "--lan-name requires --lan-host."
+[[ -z "$wheel" ]] || ! "$release" || fail "Choose either a wheel or a GitHub release."
+version_pattern='^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$'
+[[ -z "$release_tag" || "$release_tag" =~ $version_pattern ]] || fail "Use a tag of the form vX.Y.Z."
 case "$(uname -s):$(uname -m)" in
-    Linux:aarch64|Linux:arm64) arch=arm64 ;;
-    Linux:x86_64) arch=amd64 ;;
+    Linux:aarch64|Linux:arm64) arch=arm64; wheel_arch=linux_aarch64 ;;
+    Linux:x86_64) arch=amd64; wheel_arch=linux_x86_64 ;;
     *) fail "PiTakt wheels require 64-bit ARM or x86 Linux." ;;
 esac
-python=${PITAKT_PYTHON:-python3}
-"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
-    fail "Python 3.11 or newer is required."
 command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1 ||
     fail "A systemd user session is required for autostart. See the manual pip install instructions."
 
@@ -68,23 +74,126 @@ install_path="$data_root/$instance/install"
 unit_dir="$config_root/systemd/user"
 unit="$instance.service"
 unit_path="$unit_dir/$unit"
-if [[ -e "$unit_path" || -L "$unit_path" ]] ||
+if "$updating"; then
+    [[ -f "$unit_path" && ! -L "$unit_path" && -x "$install_path/venv/bin/pitakt-native" &&
+        -f "$profile/credentials.toml" ]] &&
+        grep -Fxq '# Installed by PiTakt' "$unit_path" ||
+        fail "No installer-managed PiTakt service to update."
+elif [[ -e "$unit_path" || -L "$unit_path" ]] ||
     [[ "$(systemctl --user show -p LoadState --value "$unit" 2>/dev/null || true)" == loaded ]]; then
-    fail "Service $unit already exists. See the update and removal instructions."
+    fail "Service $unit already exists. Run with --update to keep its configuration and history."
 fi
 
+python=${PITAKT_PYTHON:-python3}
+packages=()
+if [[ "$python" == python3 ]]; then
+    if ! command -v python3 >/dev/null; then
+        packages+=(python3 python3-venv)
+    elif ! python3 -c 'import venv, ensurepip' 2>/dev/null &&
+        ! python3 -m pip --version >/dev/null 2>&1; then
+        packages+=(python3-venv)
+    fi
+fi
+if "$interactive" && ! "$updating" && [[ -z "$lan_host" ]] && ! command -v ip >/dev/null; then
+    packages+=(iproute2)
+fi
+if ((${#packages[@]})); then
+    if "$interactive" && command -v apt-get >/dev/null && command -v sudo >/dev/null; then
+        read -r -p "Install missing system packages (${packages[*]}) with sudo? [y/N]: " answer
+        [[ "$answer" == [Yy] || "$answer" == [Yy][Ee][Ss] ]] ||
+            fail "Install these prerequisites and run the installer again: ${packages[*]}."
+        sudo apt-get update
+        sudo apt-get install -- "${packages[@]}"
+    else
+        fail "Install these prerequisites with your system package manager: ${packages[*]}."
+    fi
+fi
+"$python" -c 'import sys, venv; sys.exit(sys.version_info < (3, 11))' ||
+    fail "Python 3.11 or newer with venv is required."
+
+wait_for_monitor() {
+     "$python" - "$profile/config.toml" <<'PY'
+import sys
+import time
+import tomllib
+import urllib.request
+
+with open(sys.argv[1], "rb") as file:
+    config = tomllib.load(file)
+host = config.get("host", "127.0.0.1")
+if ":" in host:
+    host = f"[{host}]"
+url = f"http://{host}:{config.get('port', 8765)}/monitor"
+browser = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for _ in range(25):
+    try:
+        with browser.open(url, timeout=1) as response:
+            if b"PiTakt" in response.read(32768):
+                sys.exit(0)
+    except OSError:
+        pass
+    time.sleep(0.2)
+sys.exit(1)
+PY
+}
+
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-if [[ -z "$wheel" ]]; then
+rollback=false
+cleanup() {
+    local result=$?
+    if "$rollback"; then
+        systemctl --user stop "$unit" || true
+        if mv -- "$venv" "$work/failed-venv" && mv -- "$work/previous-venv" "$venv" &&
+            systemctl --user start "$unit" && wait_for_monitor; then
+            printf 'Restored and restarted the previous PiTakt installation.\n' >&2
+        else
+            printf 'Automatic recovery failed. The update files are in %s.\n' "$work" >&2
+            return "$result"
+        fi
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+if [[ -z "$wheel" ]] && ! "$release"; then
     source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-    [[ -f "$source_dir/native/go.mod" && -f "$source_dir/scripts/build_native_wheel.py" ]] ||
-        fail "Run from a source checkout or supply --wheel."
+    if [[ ! -f "$source_dir/native/go.mod" || ! -f "$source_dir/scripts/build_native_wheel.py" ]]; then
+        release=true
+    fi
+fi
+if "$release"; then
+    command -v curl >/dev/null && command -v sha256sum >/dev/null ||
+        fail "Install curl and sha256sum (coreutils) to download a release."
+    release_url=https://github.com/Thing105/PiTakt/releases
+    download=(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https')
+    if [[ -z "$release_tag" ]]; then
+        resolved=$("${download[@]}" --output /dev/null --write-out '%{url_effective}' "$release_url/latest") ||
+            fail "Could not find a published PiTakt release."
+        release_tag=${resolved#"$release_url/tag/"}
+        [[ "$release_tag" =~ $version_pattern ]] || fail "Could not resolve a stable PiTakt release tag."
+    fi
+    filename="pitakt_native-${release_tag#v}-py3-none-$wheel_arch.whl"
+    wheel="$work/$filename"
+    printf 'Downloading PiTakt %s for %s...\n' "$release_tag" "$arch"
+    "${download[@]}" --output "$wheel" "$release_url/download/$release_tag/$filename"
+    "${download[@]}" --output "$work/SHA256SUMS" "$release_url/download/$release_tag/SHA256SUMS"
+    expected=$(awk -v filename="$filename" '$2 == filename { print $1 }' "$work/SHA256SUMS")
+    [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || fail "The release checksum for $filename is missing or invalid."
+    (cd -- "$work" && printf '%s  %s\n' "$expected" "$filename" | sha256sum --check --status) ||
+        fail "The downloaded wheel failed checksum verification."
+elif [[ -z "$wheel" ]]; then
     command -v go >/dev/null || fail "The source build requires Go 1.24 or newer. A wheel only needs Python."
+    flags="-s -w"
+    release_tag=$(git -C "$source_dir" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || true)
+    if [[ "$release_tag" =~ $version_pattern ]]; then
+        flags+=" -X main.version=$release_tag"
+    else
+        release_tag=
+    fi
     printf 'Building PiTakt for Linux %s...\n' "$arch"
     (cd -- "$source_dir/native" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
-        go build -trimpath -ldflags="-s -w" -o "$work/pitakt" .)
+        go build -trimpath -ldflags="$flags" -o "$work/pitakt" .)
     wheel=$("$python" "$source_dir/scripts/build_native_wheel.py" --arch "$arch" \
-        --binary "$work/pitakt" --output "$work")
+        --binary "$work/pitakt" --output "$work" --release-tag "$release_tag")
 fi
 case "$wheel" in
     https://*) ;;
@@ -94,6 +203,11 @@ esac
 
 mkdir -p -- "$install_path" "$unit_dir"
 venv="$install_path/venv"
+if "$updating"; then
+    cp -a -- "$venv" "$work/previous-venv"
+    systemctl --user stop "$unit"
+    rollback=true
+fi
 printf 'Installing the PiTakt wheel with pip...\n'
 if "$python" -m venv "$venv" 2>"$work/venv-error"; then
     "$venv/bin/python" -m pip --disable-pip-version-check install --no-index --no-deps --force-reinstall -- "$wheel"
@@ -251,7 +365,11 @@ systemd_arg() {
     arg=${arg//\$/\$\$}
     printf '"%s"' "$arg"
 }
-cat > "$work/service" <<EOF
+if "$updating"; then
+    printf '\nStarting updated %s...\n' "$unit"
+    systemctl --user start "$unit"
+else
+    cat > "$work/service" <<EOF
 # Installed by PiTakt
 [Unit]
 Description=PiTakt system monitor
@@ -267,36 +385,16 @@ NoNewPrivileges=true
 [Install]
 WantedBy=default.target
 EOF
-(set -o noclobber; cat "$work/service" > "$unit_path")
-systemctl --user daemon-reload
-printf '\nEnabling and starting %s...\n' "$unit"
-systemctl --user enable --now "$unit"
-if ! "$python" - "$profile/config.toml" <<'PY'
-import sys
-import time
-import tomllib
-import urllib.request
-
-with open(sys.argv[1], "rb") as file:
-    config = tomllib.load(file)
-host = config.get("host", "127.0.0.1")
-if ":" in host:
-    host = f"[{host}]"
-url = f"http://{host}:{config.get('port', 8765)}/monitor"
-browser = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-for _ in range(25):
-    try:
-        with browser.open(url, timeout=1) as response:
-            if b"PiTakt" in response.read(32768):
-                sys.exit(0)
-    except OSError:
-        pass
-    time.sleep(0.2)
-sys.exit(1)
-PY
+    (set -o noclobber; cat "$work/service" > "$unit_path")
+    systemctl --user daemon-reload
+    printf '\nEnabling and starting %s...\n' "$unit"
+    systemctl --user enable --now "$unit"
+fi
+if ! wait_for_monitor
 then
     fail "Dashboard did not start. Check: journalctl --user -u $unit"
 fi
+rollback=false
 
 user=$(id -un)
 linger=$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)

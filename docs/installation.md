@@ -1,10 +1,27 @@
 # Install PiTakt
 
-The native preview runs on 64-bit ARM Linux and x86-64 Linux. The installer
+PiTakt runs on 64-bit ARM Linux and x86-64 Linux. The installer
 uses Python 3.11 or newer, the venv module, pip and a running systemd user
 manager. On Debian and Raspberry Pi OS, the usual prerequisite packages
 are `python3` and `python3-venv`. Run the installer as the account that will
 run PiTakt.
+
+## Install from a GitHub Release
+
+From a terminal, download and run the installer as your regular user:
+
+```sh
+curl -fsSLo pitakt-install.sh https://github.com/Thing105/PiTakt/releases/latest/download/install.sh && bash pitakt-install.sh --release
+```
+
+The installer picks the matching Linux wheel and verifies its SHA-256
+checksum. Released wheels use pip in a private environment and need no
+Go toolchain. On APT-based systems, interactive setup offers to install
+missing Python, venv or IP tools with sudo. For unattended installs
+or other distributions, install the prerequisites using your package
+manager first. Install `curl` and `coreutils` before using this command.
+To pin a published version, fetch `install.sh` from that release's assets
+and use `--release-tag vX.Y.Z`.
 
 ## Install from a checkout
 
@@ -13,6 +30,9 @@ The source build also needs Go 1.24 or newer. From an authorized checkout:
 ```sh
 bash scripts/install.sh
 ```
+
+Build from an exact `vX.Y.Z` Git tag to use that version in the built wheel
+and dashboard. Other source checkouts display the development fallback.
 
 This installs PiTakt with pip, starts the user service, and prints the
 dashboard address and next steps. On a new profile, the installer proposes
@@ -36,7 +56,12 @@ The LAN setup page uses HTTP port 8765 and the HTTPS dashboard uses port
 `--lan-name` to use the IPv4 address. A DHCP reservation keeps the configured
 address stable. Use `--port` or `--lan-tls-port` to choose other unprivileged ports.
 
-## Install with a built wheel
+## Install offline with a prebuilt wheel
+
+Download `install.sh`, `SHA256SUMS` and the ARM64 or x86-64 wheel from
+[GitHub Releases](https://github.com/Thing105/PiTakt/releases). Check the
+wheel and installer against their entries in the checksum file before
+running `bash install.sh --wheel ./pitakt_native-*.whl`.
 
 Open [GitHub Actions](https://github.com/Thing105/PiTakt/actions/workflows/ci.yml?query=branch%3Adevelop)
 while signed in with repository access. Open the latest successful run on
@@ -59,15 +84,8 @@ architecture through the same installer:
 bash scripts/install.sh --wheel /path/to/pitakt_native-VERSION-py3-none-linux_aarch64.whl
 ```
 
-The same flag accepts a trusted HTTPS wheel URL. If you have an authorized
-GitHub CLI session and already have a wheel, you can obtain just the script
-from the private repository:
-
-```sh
-gh api -H 'Accept: application/vnd.github.raw+json' \
-  'repos/Thing105/PiTakt/contents/scripts/install.sh?ref=develop' > install.sh
-bash install.sh --wheel /path/to/the-wheel.whl
-```
+The same flag accepts a trusted HTTPS wheel URL. Pass a local path to
+install without a network connection.
 
 For a system without a systemd user manager, install the wheel into a venv
 and run PiTakt manually:
@@ -126,13 +144,31 @@ paths override these defaults. The profile contains account settings,
 certificates, SQLite history and ntfy settings. Back it up privately before
 reinstalling.
 
-To update an installation managed by this installer, stop and disable the
-user unit, remove its installer-generated unit file, then run the installer
-with the new checkout or wheel. The installer reuses the existing profile.
-Run `systemctl --user daemon-reload` after removing the unit file.
-To do a fresh installation, stop the service and move the profile aside
-before reinstalling. Remove an old, separately provisioned service or
-drop-ins only after reviewing `systemctl --user cat pitakt-native.service`.
+Update an installer-managed service with the following command:
+
+```sh
+curl -fsSLo pitakt-install.sh https://github.com/Thing105/PiTakt/releases/latest/download/install.sh && bash pitakt-install.sh --release --update
+```
+
+The installer downloads the wheel before stopping PiTakt, reuses the
+existing profile and restarts the previous installation if the new
+dashboard fails its startup check. For offline updates, use
+`bash install.sh --update --wheel /path/to/the-new-wheel.whl`.
+
+To remove the default installation, stop and disable the user service
+and remove its installer-generated unit file. Confirm these paths if you
+have overridden the XDG directories or installed a different instance:
+
+```sh
+systemctl --user disable --now pitakt-native.service
+rm -- "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/pitakt-native.service"
+systemctl --user daemon-reload
+rm -r -- "${XDG_DATA_HOME:-$HOME/.local/share}/pitakt-native/install"
+```
+
+To start over with a fresh account, HTTPS certificate and SQLite
+database, also remove the profile directory
+`${XDG_CONFIG_HOME:-$HOME/.config}/pitakt-native` after any desired backup.
 
 For a parallel test install, choose a separate `--instance` and free ports.
 The installer names the service and profile after that instance.
