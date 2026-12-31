@@ -12,12 +12,14 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -110,7 +112,7 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def configuration(profile, receiver_url, token):
+def configuration(profile, receiver_url, token, history_enabled, automatic):
     path = profile / "config.toml"
     path.write_text(
         path.read_text().split("[history]")[0]
@@ -129,7 +131,7 @@ network = true
 firmware = true
 
 [history]
-enabled = true
+enabled = {str(history_enabled).lower()}
 cores = true
 interval = 5
 days = 30
@@ -137,7 +139,7 @@ fields = {json.dumps(FIELDS)}
 
 [ntfy]
 enabled = true
-automatic = true
+automatic = {str(automatic).lower()}
 recovery = true
 server = "{receiver_url}"
 topic = "benchmark"
@@ -286,6 +288,7 @@ def system_parameters():
 def run(args):
     password, token = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     deliveries = collections.Counter()
+    webhook_latency = []
     delivery_lock = threading.Lock()
 
     class Receiver(BaseHTTPRequestHandler):
@@ -303,6 +306,11 @@ def run(args):
                     deliveries[key] += 1
                     if not event["test"]:
                         deliveries["webhook_rule_" + event["rule"]] += 1
+                        latency = (
+                            time.time()
+                            - datetime.fromisoformat(event["timestamp"]).timestamp()
+                        )
+                        webhook_latency.append(latency)
             elif self.command == "POST" and self.path == "/benchmark":
                 key = "ntfy_recovered" if b" cleared." in body else "ntfy_triggered"
                 if body.startswith(b"[TEST]") or b"test notification" in body:
@@ -365,13 +373,16 @@ def run(args):
                 token,
                 deliveries,
                 delivery_lock,
+                webhook_latency,
             )
         finally:
             receiver.shutdown()
             receiver_thread.join()
 
 
-def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
+def measure(
+    args, root, cert, receiver_port, password, token, deliveries, lock, webhook_latency
+):
     profile, http_port, https_port = root / "profile", free_port(), free_port()
     while http_port == https_port:
         https_port = free_port()
@@ -397,7 +408,13 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
         capture_output=True,
         check=True,
     )
-    configuration(profile, f"https://127.0.0.1:{receiver_port}", token)
+    configuration(
+        profile,
+        f"https://127.0.0.1:{receiver_port}",
+        token,
+        not args.alerts_only,
+        not args.mute_alerts,
+    )
     assert tomllib.loads((profile / "credentials.toml").read_text())["token"] == token
     command = [
         executable,
@@ -439,13 +456,16 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
         if child.wait(timeout=12) != 0:
             raise RuntimeError("benchmark server exited with an error")
 
-    stop_server(start_server())
     parameters = system_parameters()
     database = profile / "history.sqlite"
-    seeded = populate(database, parameters["logical_cpus"])
+    seeded = None
+    if not args.alerts_only:
+        stop_server(start_server())
+        seeded = populate(database, os.cpu_count())
     print(json.dumps({"system": parameters, "seeded": seeded}), flush=True)
     child = start_server()
     stats = collections.Counter()
+    contenders = []
     try:
         with closing(connect()) as connection:
             connection.request(
@@ -461,6 +481,13 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
             cookie = reply.getheader("Set-Cookie").split(";", 1)[0]
         headers = {"Cookie": cookie}
         history_tags = {}
+        contenders = [
+            subprocess.Popen([sys.executable, "-c", "while True: pass"])
+            for _ in range(args.contenders)
+        ]
+        contender_before = [
+            process_sample(p.pid)["process_cpu_ticks"] for p in contenders
+        ]
         before = process_sample(child.pid)
         start = time.monotonic()
         end = start + args.seconds
@@ -496,7 +523,7 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
                         if tag := response.getheader("ETag"):
                             history_tags[path] = tag
                     elif key == "live":
-                        assert data["alert_delivery"] and len(
+                        assert (args.mute_alerts or data["alert_delivery"]) and len(
                             data["data"]["service_metrics"]
                         ) == len(UNITS)
                 latency = (time.monotonic() - t) * 1000
@@ -509,11 +536,14 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
                 due = start
                 while time.monotonic() < end:
                     fetch(connection, "/api/live", "live")
-                    fetch(connection, "/api/processes?page=1&sort=cpu", "processes")
+                    if not args.alerts_only:
+                        fetch(connection, "/api/processes?page=1&sort=cpu", "processes")
                     due += 1
                     time.sleep(max(0, min(due, end) - time.monotonic()))
 
         def poll_history():
+            if args.alerts_only:
+                return
             ranges = ("1h", "24h", "7d", "30d")
             with closing(connect()) as connection:
                 due = start
@@ -570,6 +600,10 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
             history.result()
         elapsed = time.monotonic() - start
         after = process_sample(child.pid)
+        busy_ticks = sum(
+            process_sample(p.pid)["process_cpu_ticks"] - before_ticks
+            for p, before_ticks in zip(contenders, contender_before, strict=True)
+        )
         cpu = (
             100
             * (after["process_cpu_ticks"] - before["process_cpu_ticks"])
@@ -584,10 +618,17 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
         )
         with lock:
             delivered = dict(deliveries)
+            delays = sorted(webhook_latency)
         result = {
             "duration_seconds": round(elapsed, 2),
             "system": parameters,
             "seeded": seeded,
+            "alerts_only": args.alerts_only,
+            "mute_alerts": args.mute_alerts,
+            "contenders": args.contenders,
+            "contender_cpu_percent_one_core": round(
+                100 * busy_ticks / os.sysconf("SC_CLK_TCK") / elapsed, 2
+            ),
             "peak_rss_kib": after["VmHWM"],
             "swap_kib": max(swap, after["VmSwap"]),
             "within_memory_target": after["VmHWM"] <= 20 * 1024
@@ -598,16 +639,27 @@ def measure(args, root, cert, receiver_port, password, token, deliveries, lock):
             "end_temperature_c": system_parameters()["temperature_c"],
             "requests": dict(stats),
             "deliveries": delivered,
+            "webhook_latency_p95_seconds": round(
+                delays[int(0.95 * (len(delays) - 1))], 3
+            )
+            if delays
+            else None,
+            "webhook_latency_max_seconds": round(delays[-1], 3) if delays else None,
             "checkpoints": checkpoints,
         }
     finally:
+        for contender in contenders:
+            contender.terminate()
+        for contender in contenders:
+            contender.wait(timeout=5)
         stop_server(child)
-    with sqlite3.connect(database) as db:
-        result["sqlite_integrity"] = db.execute("PRAGMA quick_check").fetchone()[0]
-        result["recorded_during_test"] = db.execute(
-            "SELECT COUNT(*) FROM samples WHERE ts >= ?",
-            (int(time.time() - result["duration_seconds"]),),
-        ).fetchone()[0]
+    if not args.alerts_only:
+        with sqlite3.connect(database) as db:
+            result["sqlite_integrity"] = db.execute("PRAGMA quick_check").fetchone()[0]
+            result["recorded_during_test"] = db.execute(
+                "SELECT COUNT(*) FROM samples WHERE ts >= ?",
+                (int(time.time() - result["duration_seconds"]),),
+            ).fetchone()[0]
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
     return result
@@ -624,6 +676,23 @@ if __name__ == "__main__":
     run_args.add_argument("--assets", type=Path, required=True)
     run_args.add_argument("--lan-ip", required=True)
     run_args.add_argument("--seconds", type=int, default=300)
+    run_args.add_argument(
+        "--alerts-only",
+        action="store_true",
+        help="Exercise sampling, live reads and delivery without SQLite.",
+    )
+    run_args.add_argument(
+        "--mute-alerts",
+        action="store_true",
+        help="Keep destinations configured but skip automatic alerts.",
+    )
+    run_args.add_argument(
+        "--contenders",
+        type=int,
+        choices=range(5),
+        default=0,
+        help="Start competing CPU workers. Requires taskset binding to one logical CPU.",
+    )
     run_args.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "build":
@@ -631,4 +700,8 @@ if __name__ == "__main__":
     else:
         if args.seconds <= 0:
             parser.error("--seconds must be positive")
+        if args.contenders and len(os.sched_getaffinity(0)) != 1:
+            parser.error(
+                "--contenders requires binding the test to one CPU with taskset"
+            )
         run(args)

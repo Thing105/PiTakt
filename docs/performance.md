@@ -88,6 +88,38 @@ python scripts/native_load_benchmark.py run \
   --output .native-build/full-load/result.json
 ```
 
+## Alert CPU cost and delivery under CPU contention
+
+On the same Pi 4, two 48-second runs bound to core 3 used the same
+one-second sampler, live API reads and eight oscillating alarm rules.
+SQLite and exports were disabled for this comparison. With automatic
+delivery paused, PiTakt used 5.27% of one core. With ntfy and the custom
+API sending over local HTTPS, it used 8.33%. The measured increment
+was **3.06 percentage points of one core**, approximately 0.77% of
+the four-core machine. Each destination accepted 24 alerts and 24
+recoveries in the active run.
+
+A separate 81.57-second run used the full SQLite and export workload,
+with PiTakt, both receivers and two busy workers sharing core 3.
+PiTakt used 31.73% of that core and the two workers used 66.95%.
+Each destination accepted 48 alerts and 40 recoveries across the
+test run, including startup; the workload can end with an active
+alert. The custom API received 95% of observed events within
+1.88 seconds of the sample, with a maximum of 1.98 seconds. Thirteen
+history requests returned HTTP 503 under this pressure. Peak PiTakt
+RSS was 19,260 KiB with 0 KiB process swap.
+
+Automatic dispatch now takes place before the current SQLite write.
+A queue-full test verifies that the observed alert and corresponding
+recovery are retained and enqueued in order. This test exercises
+CPU contention with reachable local endpoints.
+
+For the A/B comparison, use the benchmark run command above with
+`taskset -c 3`, `--seconds 48 --alerts-only` and add
+`--mute-alerts` for the control. For the saturated-core case, run
+with `taskset -c 3 --` before the Python command and pass
+`--seconds 80 --contenders 2` to the benchmark.
+
 ## Native installer preview benchmark
 
 | Platform | Workload | Duration | Peak process RSS | Observed swap | Mean process CPU |

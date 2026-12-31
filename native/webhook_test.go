@@ -130,3 +130,31 @@ func TestBothDestinationsReceiveAlertAndRecovery(t *testing.T) {
 		sample.values["cpu"] = fp(20)
 	}
 }
+
+func TestRuleRetainsAlertAndRecoveryWhenQueueIsFull(t *testing.T) {
+	notifier := &notification{jobs: make(chan job, 1)}
+	notifier.jobs <- job{}
+	rules := rules{state: make(map[string]*ruleState)}
+	config := settings{Interval: 1, Rules: map[string]rule{"cpu": {Enabled: true, Threshold: 75, Hysteresis: 3}}}
+	config.Ntfy.Recovery = true
+	current := reading{now: time.Now(), values: map[string]*float64{"cpu": fp(95)}}
+	rules.apply(config, notifier, current)
+	rule := rules.state["cpu"]
+	if rule.open || rule.pending == nil {
+		t.Fatal("full queue consumed the threshold crossing")
+	}
+	<-notifier.jobs
+	current.now = current.now.Add(time.Second)
+	current.values["cpu"] = fp(20)
+	rules.apply(config, notifier, current)
+	if !rule.open || rule.pending == nil || !rule.pending.recovery {
+		t.Fatal("recovery was lost behind the delayed alert")
+	}
+	alert := <-notifier.jobs
+	current.now = current.now.Add(time.Second)
+	rules.apply(config, notifier, current)
+	recovery := <-notifier.jobs
+	if rule.open || rule.pending != nil || alert.recovery || !recovery.recovery || alert.delivery != recovery.delivery {
+		t.Fatal("alert and recovery were not queued in order")
+	}
+}

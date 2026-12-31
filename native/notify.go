@@ -152,7 +152,7 @@ func openNotifier(ctx context.Context, c ntfySettings, token string) *notificati
 }
 
 func openDelivery(ctx context.Context, retries int, request func(context.Context, alertEvent) (*http.Request, error)) *notification {
-	n := &notification{retries: retries, request: request, test: testDelivery{State: "idle"}, jobs: make(chan job, 8), ctx: ctx}
+	n := &notification{retries: retries, request: request, test: testDelivery{State: "idle"}, jobs: make(chan job, 2*len(alertOrder)), ctx: ctx}
 	n.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
 		MaxIdleConns: 1, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 2, IdleConnTimeout: 15 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -284,7 +284,25 @@ func (n *notification) post(ctx context.Context, event alertEvent) bool {
 type ruleState struct {
 	begin, last, previous time.Time
 	event                 *delivery
+	pending               *job
 	open                  bool
+}
+
+func (s *ruleState) enqueue(n *notification, next job) bool {
+	if !n.submit(next) {
+		if s.pending == nil {
+			s.pending = &next
+		}
+		return false
+	}
+	s.pending = nil
+	if next.recovery {
+		s.open, s.event = false, nil
+	} else {
+		s.open, s.event = true, next.delivery
+		s.last, s.begin = next.event.Time, time.Time{}
+	}
+	return true
 }
 
 type rules struct{ state map[string]*ruleState }
@@ -301,6 +319,9 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 			state = &ruleState{}
 			r.state[key] = state
 		}
+		if state.pending != nil && !state.enqueue(n, *state.pending) {
+			continue
+		}
 		if s.now.Sub(state.previous) > time.Duration(2*c.Interval)*time.Second {
 			state.begin = time.Time{}
 		}
@@ -313,10 +334,10 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 		if state.open {
 			if *val < threshold && *val <= threshold-float64(rule.Hysteresis) {
 				if c.Ntfy.Recovery && state.event != nil {
-					n.submit(job{delivery: state.event, event: createAlert(key, &s, val, rule.Threshold, true, false), recovery: true})
+					state.enqueue(n, job{delivery: state.event, event: createAlert(key, &s, val, rule.Threshold, true, false), recovery: true})
+				} else {
+					state.open, state.event = false, nil
 				}
-				state.open = false
-				state.event = nil
 			}
 			continue
 		}
@@ -332,11 +353,6 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 			continue
 		}
 		event := &delivery{}
-		if n.submit(job{delivery: event, event: createAlert(key, &s, val, rule.Threshold, false, false)}) {
-			state.event = event
-		}
-		state.open = true
-		state.last = s.now
-		state.begin = time.Time{}
+		state.enqueue(n, job{delivery: event, event: createAlert(key, &s, val, rule.Threshold, false, false)})
 	}
 }
