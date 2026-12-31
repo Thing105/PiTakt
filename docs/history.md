@@ -1,6 +1,7 @@
 # Optional history
 
-Enable recording in **Settings** and restart the native service to apply
+Fresh native installations enable SQLite for the standard system metrics and
+individual CPU cores. Change recording in **Settings** and restart the native service to apply
 recording, interval or retention changes. The recorder uses the latest live
 sample at each history interval. CPU, RAM,
 swap and storage samples are percentages. Temperature is in degrees Celsius.
@@ -29,6 +30,14 @@ seconds, followed by one value per field. Enabled responses also provide the
 effective bounds `start` and `end` and the bucket size `bucket_seconds`.
 Native requests can add `cores=1` to return the latest committed per-core
 sample of each populated bucket, if core recording is enabled.
+Native requests can also add `services=1` to return bucketed resource
+measurements for watched systemd units. Service rows contain the timestamp,
+CPU percent, RAM bytes, GPU percent and graphics memory bytes. Missing
+driver or cgroup data remains null. Enable GPU and graphics memory recording
+independently in Settings to include those measurements.
+Service CPU is a share of the whole CPU. New samples retain their logical
+core count for that conversion. Older samples use the core count recorded
+alongside the sample, when available, or the currently visible count.
 Each response contains at most 360
 buckets with averages of the committed samples and the latest timestamp in each
 bucket. Buckets without any rows are omitted. Invalid ranges return HTTP 400,

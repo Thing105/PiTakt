@@ -363,7 +363,7 @@ def main():
                         assert live["services"]["systemd-journald.service"] == "active"
                     next_poll += args.sample_interval if args.dashboard_load else 5
                 if time.monotonic() >= next_archive:
-                    suffix = "&cores=1" if args.dashboard_load else ""
+                    suffix = "&cores=1&services=1" if args.dashboard_load else ""
                     history = get("history?range=1h" + suffix)
                     assert history["enabled"] == (not args.live_only)
                     if args.dashboard_load:

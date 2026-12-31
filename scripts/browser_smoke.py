@@ -169,7 +169,7 @@ def main():
                 assert (
                     len(
                         set(
-                            page.locator("#cards .metric").evaluate_all(
+                            page.locator("#cards .metric:not([hidden])").evaluate_all(
                                 "(cards) => cards.map(c => c.getBoundingClientRect().height)"
                             )
                         )
@@ -259,28 +259,46 @@ def main():
                         path=args.screenshots / "dashboard-desktop.png", full_page=True
                     )
                 if args.native_bin:
-                    page.route(
-                        "**/api/services/available",
-                        lambda route: route.fulfill(json={"units": ["smoke.service"]}),
-                    )
-                    page.route(
-                        "**/api/services/process?*",
-                        lambda route: route.fulfill(
-                            json={"unit": "process-smoke.service"}
-                        ),
-                    )
+                    service = "process-smoke.service"
+
+                    def process_fixture(route):
+                        response = route.fetch()
+                        data = response.json()
+                        if data.get("rows"):
+                            entry = data["rows"][0]
+                            entry["service"] = service
+                            entry["watched"] = (
+                                service
+                                if service in (data["watched_services"] or [])
+                                else ""
+                            )
+                        route.fulfill(response=response, json=data)
+
+                    def lookup_fixture(route):
+                        response = route.fetch(url=url + "api/settings")
+                        saved = response.json()["settings"]["services"] or []
+                        route.fulfill(
+                            json={"unit": service, "watched": service in saved}
+                        )
+
+                    page.route("**/api/processes?*", process_fixture)
+                    page.route("**/api/services/process?*", lookup_fixture)
                     page.get_by_role("link", name="All processes", exact=True).click()
                     expect(page.locator("#process-total")).to_contain_text("processes")
                     assert 0 < page.locator("#process-list tr").count() <= 25
-                    page.locator("#service-choice").select_option("smoke.service")
-                    page.locator("#service-watch").click()
-                    expect(page.locator("#watch-status")).to_contain_text(
-                        "Watching smoke.service"
-                    )
-                    page.locator("#process-list .watch-process").first.click()
+                    expect(page.locator("#service-choice")).to_have_count(0)
+                    watch = page.locator("#process-list .watch-process").first
+                    expect(watch).to_have_attribute("aria-pressed", "false")
+                    watch.click()
                     expect(page.locator("#watch-status")).to_contain_text(
                         "Watching process-smoke.service"
                     )
+                    expect(watch).to_have_attribute("aria-pressed", "true")
+                    watch.click()
+                    expect(page.locator("#watch-status")).to_contain_text(
+                        "Stopped watching process-smoke.service"
+                    )
+                    expect(watch).to_have_attribute("aria-pressed", "false")
                     page.get_by_label("Find a process").fill("no-such-process-nonce")
                     expect(page.locator("#process-total")).to_contain_text(
                         "0 processes"
@@ -288,14 +306,24 @@ def main():
                     page.get_by_role("link", name="Settings", exact=True).click()
                     expect(page.get_by_label("Live sample interval")).to_have_value("1")
                     services = page.get_by_label("Watched systemd services")
-                    expect(services).to_have_value(
-                        "smoke.service\nprocess-smoke.service"
-                    )
-                    services.fill("")
+                    expect(services).to_have_value("")
+                    services.fill(service)
+                    page.get_by_label("Show GPU load").check()
+                    page.get_by_label("Show graphics memory").check()
                     page.get_by_role("button", name="Save settings").click()
                     expect(page.locator("#settings-status")).to_contain_text(
                         "Settings saved"
                     )
+                    page.get_by_role("link", name="Monitor", exact=True).click()
+                    expect(page.locator('.metric[data-metric="gpu"]')).to_be_visible()
+                    expect(page.locator('.metric[data-metric="gram"]')).to_be_visible()
+                    page.get_by_role("link", name="Processes", exact=True).click()
+                    page.get_by_label("Find a process").fill("")
+                    expect(watch).to_have_attribute("aria-pressed", "true")
+                    watch.click()
+                    expect(watch).to_have_attribute("aria-pressed", "false")
+                    page.get_by_role("link", name="Settings", exact=True).click()
+                    expect(services).to_have_value("")
                     page.get_by_role("link", name="Alerts", exact=True).click()
                     expect(
                         page.get_by_role("heading", name="Alert rules")
@@ -322,7 +350,7 @@ def main():
                     expect(page.locator("#alerts-status")).to_have_text(
                         "Alert rules saved."
                     )
-                core_fixture_route = "**/api/history?range=1h&cores=1"
+                core_fixture_route = "**/api/history?range=1h&cores=1&services=1"
                 if args.history and args.native_bin:
 
                     def core_fixture(route):
@@ -331,13 +359,20 @@ def main():
                         data["cores"] = [
                             row for row in data["cores"] if row[0] == now - 300
                         ]
+                        data["services"] = {
+                            "archive.service": [
+                                [now - 300, 31.1, 4194304, 12.5, 524288]
+                            ]
+                        }
                         route.fulfill(response=response, json=data)
 
                     page.route(core_fixture_route, core_fixture)
                 page.get_by_role("link", name="History", exact=True).click()
                 if args.history:
                     expect(
-                        page.get_by_role("img", name="CPU history over 1 hour")
+                        page.get_by_role(
+                            "img", name="CPU history over 1 hour", exact=True
+                        )
                     ).to_be_visible()
                     cpu_history = page.locator(".history-card[data-metric=cpu]")
                     expect(cpu_history).to_contain_text("Min 20.0%")
@@ -345,6 +380,23 @@ def main():
                         "data-test-axis-max", "80.0%"
                     )
                     if args.native_bin:
+                        section = page.locator(
+                            "#service-history-charts .service-history-card"
+                        )
+                        expect(
+                            section.get_by_role("heading", name="archive.service")
+                        ).to_be_visible()
+                        expect(
+                            section.get_by_role(
+                                "img", name="archive.service CPU history over 1 hour"
+                            )
+                        ).to_be_visible()
+                        expect(
+                            section.get_by_role(
+                                "img",
+                                name="archive.service Graphics memory history over 1 hour",
+                            )
+                        ).to_be_visible()
                         recorded_cores = page.locator(
                             ".history-card[data-metric=cores] .core-chart"
                         )
@@ -378,7 +430,9 @@ def main():
                     cpu_history.locator("canvas").hover(position=point)
                     expect(cpu_history.locator(".chart-readout")).to_be_visible()
                     expect(
-                        page.get_by_role("img", name="Memory history over 1 hour")
+                        page.get_by_role(
+                            "img", name="Memory history over 1 hour", exact=True
+                        )
                     ).to_be_visible()
                     for period, label in (
                         ("24h", "24 hours"),

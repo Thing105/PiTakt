@@ -6,21 +6,22 @@ const metrics = {
   cpu:["CPU","cpu"], temperature:["Temperature","temperature"], ram:["Memory","memory"],
   disk:["Storage","disk"], swap:["Swap","swap"], network:["Network","network"],
   download:["Download","network"], upload:["Upload","network"], cores:["CPU cores","cpu"],
+  gpu:["GPU","gpu"], gram:["Graphics memory","memory"],
 };
 const ruleDefaults = {
   cpu:["CPU",90,60,"%"], ram:["Memory",90,0,"%"], disk:["Storage",90,0,"%"], swap:["Swap",75,0,"%"],
   temperature:["Temperature warning",70,0,"°C"], critical:["Temperature critical",80,0,"°C"],
   voltage:["Undervoltage",1,0,"flag"], throttle:["Throttling",1,0,"flag"],
 };
-const cards = new Map(), historyCards = new Map(), opened = new Set(), trail = [];
+const cards = new Map(), historyCards = new Map(), serviceHistoryCards = new Map(), opened = new Set(), trail = [];
 const chartReadouts = new WeakMap();
 let current = location.pathname.slice(1);
 if (!(current in modules)) current = "monitor";
 let sample, liveInterval = 5, epoch = 0, polling = false, liveTimer;
-let archive, archiveRange, archiveDue = 0, archiveID = 0;
+let archive, archiveRange, archiveDue = 0, archiveID = 0, archiveRetry;
 let processPage = 1, processID = 0, processDue = 0, searchTimer;
 let config, sendingTest = false, chartFrame;
-let serviceBusy = false, serviceListID = 0;
+let serviceBusy = false;
 
 function node(tag, value, className) {
   const item = document.createElement(tag);
@@ -60,10 +61,10 @@ function request(path, data) {
 
 function loginView() {
   clearTimeout(liveTimer);
+  clearTimeout(archiveRetry);
   epoch++;
   archiveID++;
   processID++;
-  serviceListID++;
   sample = archive = config = undefined;
   archiveRange = undefined;
   archiveDue = processDue = 0;
@@ -125,10 +126,7 @@ function showView(view) {
   if (byId("dashboard").hidden) return;
   if (current === "settings" || current === "alerts") loadSettings();
   if (current === "alerts") loadNtfySettings();
-  if (current === "processes") {
-    loadProcesses();
-    loadServiceChoices();
-  }
+  if (current === "processes") loadProcesses();
   scheduleHistory();
   queueCharts();
 }
@@ -165,6 +163,7 @@ const pct = (value) => Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
 const speed = (value) => Number.isFinite(value) ? units(value) + "/s" : "—";
 const degrees = (value) => Number.isFinite(value) ? value.toFixed(1) + " °C" : "—";
 const fmt = (key, value) => key === "temperature" ? degrees(value) :
+  ["gram","service-ram"].includes(key) ? units(value) :
   ["network","upload","download"].includes(key) ? speed(value) : pct(value);
 
 function limitMeter(label, value) {
@@ -176,11 +175,12 @@ function limitMeter(label, value) {
 }
 
 function buildCards() {
-  for (const key of ["cpu","temperature","ram","disk","swap","network","cores"]) {
+  for (const key of ["cpu","temperature","ram","disk","swap","network","gpu","gram","cores"]) {
     const [label,kind] = metrics[key];
     const panel = key === "cores" ? byId("core-panel") : node("section", undefined, "panel metric");
     panel.classList.add("metric");
     panel.dataset.metric = key;
+    if (key==="gpu" || key==="gram") panel.hidden=true;
     const button = node("button", undefined, "metric-toggle");
     button.type = "button";
     button.setAttribute("aria-expanded","false");
@@ -195,7 +195,7 @@ function buildCards() {
     const detail = node("span","","meta");
     const limits = node("span","","metric-limits");
     const meterSlot = node("span",undefined,"meter-slot");
-    const meter = ["cpu","ram","disk","swap"].includes(key) ? limitMeter(label,0) : null;
+    const meter = ["cpu","ram","disk","swap","gpu"].includes(key) ? limitMeter(label,0) : null;
     if (meter) meterSlot.append(meter);
     const note = node("p","","meta");
     const legend = node("p","","meta chart-legend");
@@ -273,6 +273,10 @@ function renderCores() {
   });
 }
 
+function serviceLabel(unit) {
+  return unit.startsWith("user:") ? unit.slice(5)+" (user)" : unit;
+}
+
 function taskRows(target,rows,top=false) {
   target.replaceChildren(...rows.map((entry) => {
     const row = node("tr");
@@ -281,10 +285,12 @@ function taskRows(target,rows,top=false) {
     if (!top) {
       const cell = node("td");
       if (entry.started) {
-        const watch = node("button","Watch","watch-process");
+        const watching=!!entry.watched;
+        const watch = node("button",watching?"Watching":"Watch","watch-process");
         watch.type = "button";
-        watch.setAttribute("aria-label","Watch systemd service for "+entry.name+" ("+entry.pid+")");
-        watch.addEventListener("click",()=>watchProcess(entry));
+        watch.setAttribute("aria-pressed",String(watching));
+        watch.setAttribute("aria-label",(watching?"Unwatch ":"Watch ")+serviceLabel(entry.watched||entry.service||entry.name)+" ("+entry.pid+")");
+        watch.addEventListener("click",()=>watchProcess(entry,watch));
         cell.append(watch);
       }
       row.append(cell);
@@ -355,7 +361,7 @@ function renderDetails() {
   byId("services").replaceChildren(...services.map(([key,value]) => {
     const row=node("div",undefined,"service-row");
     const state=indicator(value==="active"?"ok":value==="unknown"?"unknown":"bad",value);
-    row.append(node("span",key),state);
+    row.append(node("span",serviceLabel(key)),state);
     return row;
   }));
   const interfaces = sample.network || [];
@@ -385,7 +391,7 @@ function render(data) {
   title();
   if (trail.at(-1)?.time !== data.time) {
     trail.push({time:data.time,cpu:data.cpu,temperature:data.temperature,ram:data.ram,
-      disk:data.disk,swap:data.swap,download:data.download,upload:data.upload,cores:data.cores});
+      disk:data.disk,swap:data.swap,download:data.download,upload:data.upload,cores:data.cores,gpu:data.gpu,gram:data.gram});
     if (trail.length>180) trail.shift();
   }
   if (current !== "monitor") return;
@@ -395,6 +401,10 @@ function render(data) {
   metricValue("disk",pct(data.disk),units(data.storage.free)+" free on "+data.storage.mount);
   metricValue("swap",data.swap_total ? pct(data.swap) : "Disabled",units(data.swap_used)+" used");
   metricValue("network",speed(data.download),"↓ Download · ↑ "+speed(data.upload));
+  cards.get("gpu").panel.hidden=!data.show_gpu;
+  cards.get("gram").panel.hidden=!data.show_gram;
+  metricValue("gpu",pct(data.gpu),data.gpu==null?"GPU reading unavailable":"GPU utilization");
+  metricValue("gram",units(data.gram),data.gram_total==null?"Graphics memory unavailable":"of "+units(data.gram_total));
   renderCores();
   renderDetails();
   topProcesses();
@@ -499,13 +509,14 @@ function updateReadout(canvas) {
 
 function chartScale(key,min,max) {
   const temperature=key==="temperature";
-  const throughput=["network","upload","download"].includes(key);
-  const spread=temperature ? Math.max(2,max-min+.8) : Math.max(throughput?2:.2,max*1.05);
+  const bytes=["network","upload","download","gram","service-ram"].includes(key);
+  const spread=temperature ? Math.max(2,max-min+.8) : Math.max(bytes?2:.2,max*1.05);
   const target=spread/2;
   const magnitude=10**Math.floor(Math.log10(target));
   const step=magnitude*[1,2,2.5,4,5,8,10].find((multiple)=>multiple>=target/magnitude);
   const low=temperature ? Math.floor((min-.4)/step)*step : 0;
-  const high=temperature ? Math.ceil((max+.4)/step)*step : throughput ? step*2 : Math.min(100,step*2);
+  const high=temperature ? Math.ceil((max+.4)/step)*step :
+    bytes ? step*2 : Math.min(100,step*2);
   return {low,high};
 }
 
@@ -646,6 +657,47 @@ function drawHistory() {
       showChart(item.charts.canvas,item.note,item.legend,key,control.value);
     }
   }
+  drawServiceHistory(control.value,range);
+}
+
+function drawServiceHistory(mode,range) {
+  const units=Object.keys(archive?.services||{});
+  const sections=byId("service-history-charts");
+  const metrics=[
+    ["service-cpu","CPU"],["service-ram","Memory"],["gpu","GPU"],["gram","Graphics memory"],
+  ];
+  for (const [unit,item] of serviceHistoryCards) {
+    if (!units.includes(unit)) {
+      item.section.remove();
+      serviceHistoryCards.delete(unit);
+    }
+  }
+  for (const unit of units) {
+    const rows=archive.services[unit]||[];
+    let item=serviceHistoryCards.get(unit);
+    if (!item) {
+      const section=node("section",undefined,"history-card service-history-card");
+      const charts=node("div",undefined,"core-charts");
+      const plots=metrics.map(([,label])=>{
+        const panel=node("section",undefined,"core-chart"), note=node("p","","meta");
+        const chart=chartPlot("");
+        panel.append(node("h4",label),note,chart.area);
+        charts.append(panel);
+        return {panel,note,canvas:chart.canvas};
+      });
+      section.append(node("h3",serviceLabel(unit)),charts);
+      sections.append(section);
+      item={section,plots};
+      serviceHistoryCards.set(unit,item);
+    }
+    item.plots.forEach(({panel,note,canvas},index)=>{
+      const [key,label]=metrics[index];
+      panel.hidden=index>1&&!archive.fields?.includes(key)&&!rows.some((row)=>Number.isFinite(row[index+1]));
+      if (panel.hidden) return;
+      canvas.setAttribute("aria-label",serviceLabel(unit)+" "+label+" history over "+range);
+      showChart(canvas,note,null,key,mode,[{label,points:rows.map((row)=>[row[0],row[index+1]])}],false);
+    });
+  }
 }
 
 function drawCharts() {
@@ -676,15 +728,22 @@ async function scheduleHistory(force=false) {
   const range=wantedArchive();
   if (!range || document.hidden || byId("dashboard").hidden || (!force&&Date.now()<archiveDue)) return;
   const id=++archiveID, generation=epoch;
+  clearTimeout(archiveRetry);
   if (archiveRange!==range) archive=undefined;
   archiveRange=range;
   archiveDue=Date.now()+Math.max(5000,liveInterval*1000);
   queueCharts();
   try {
     const cores=current==="history"||opened.has("cores");
-    const response=await request("history?range="+encodeURIComponent(range)+(cores?"&cores=1":""));
+    const response=await request("history?range="+encodeURIComponent(range)+(cores?"&cores=1":"")+
+      (current==="history"?"&services=1":""));
     if (generation!==epoch||id!==archiveID||range!==wantedArchive()) return;
     if (response.status===401) {loginView();return;}
+    if (response.status===429) {
+      archiveDue=Date.now()+350;
+      archiveRetry=setTimeout(()=>scheduleHistory(),400);
+      return;
+    }
     if (!response.ok) throw Error();
     const data=await response.json();
     if (generation!==epoch||id!==archiveID||range!==wantedArchive()) return;
@@ -723,83 +782,44 @@ async function loadProcesses() {
 
 function resetProcesses() {processPage=1;loadProcesses();}
 
-async function loadServiceChoices() {
-  const control=byId("service-choice"), button=byId("service-watch");
-  const previous=control.value, id=++serviceListID, generation=epoch;
-  control.disabled=button.disabled=true;
-  control.replaceChildren(new Option("Loading running services…",""));
-  try {
-    const response=await request("services/available");
-    if (generation!==epoch || id!==serviceListID) return;
-    if (response.status===401) {loginView();return;}
-    if (!response.ok) throw Error();
-    const {units}=await response.json();
-    if (generation!==epoch || id!==serviceListID) return;
-    control.replaceChildren(new Option(units.length?"Choose a service":"No running services",""),
-      ...units.map(unit=>new Option(unit,unit)));
-    if (units.includes(previous)) control.value=previous;
-    control.disabled=!units.length;
-    button.disabled=serviceBusy||!control.value;
-  } catch {
-    if (generation===epoch && id===serviceListID) {
-      control.replaceChildren(new Option("Service list unavailable",""));
-    }
-  }
-}
-
-async function saveWatch(findUnit) {
+async function watchProcess(entry,button) {
   if (serviceBusy) return;
   serviceBusy=true;
-  const status=byId("watch-status"), button=byId("service-watch"), generation=epoch;
-  status.textContent="Checking systemd service…";
   button.disabled=true;
+  const status=byId("watch-status"), generation=epoch;
+  status.textContent="Checking systemd service...";
   try {
-    const unit=await findUnit();
+    const query=new URLSearchParams({pid:entry.pid,start:entry.started});
+    const lookup=await request("services/process?"+query);
     if (generation!==epoch) return;
-    if (!unit) {
-      status.textContent="No systemd service found for this process. Choose a running service above.";
-      byId("service-choice").focus();
-      return;
+    if (lookup.status===401) {loginView();return;}
+    if (lookup.status===409) {
+      loadProcesses();
+      throw Error("This process changed. Try again on the refreshed list.");
     }
-    const response=await request("services/watch",{unit,action:"watch"});
+    if (!lookup.ok) throw Error("Could not identify the systemd service. You can enter a unit in Settings.");
+    const {unit,watched}=await lookup.json();
+    if (generation!==epoch) return;
+    if (!unit) throw Error("No systemd service found for this process. You can enter a unit in Settings.");
+    const response=await request("services/watch",{unit,action:watched?"unwatch":"watch"});
     if (generation!==epoch) return;
     if (response.status===401) {loginView();return;}
-    if (response.status===409) throw Error("Up to 16 services can be watched. Remove a service in Settings.");
+    if (response.status===409) throw Error("Up to 16 services can be watched. Remove a service first.");
     if (!response.ok) throw Error("Could not save the watched service.");
     const {services}=await response.json();
     if (generation!==epoch) return;
     if (config) config.services=services;
-    status.textContent="Watching "+unit+".";
+    status.textContent=watched?"Stopped watching "+serviceLabel(unit)+".":"Watching "+serviceLabel(unit)+".";
+    await loadProcesses();
   } catch (error) {
     if (generation===epoch) status.textContent=error instanceof Error && error.name==="Error" ?
       error.message : "Could not reach service monitoring.";
   } finally {
     serviceBusy=false;
-    button.disabled=byId("service-choice").disabled||!byId("service-choice").value;
+    button.disabled=false;
   }
 }
 
-function watchProcess(entry) {
-  saveWatch(async()=>{
-    const query=new URLSearchParams({pid:entry.pid,start:entry.started});
-    const response=await request("services/process?"+query);
-    if (response.status===401) {loginView();return;}
-    if (response.status===409) throw Error("This process changed. Select Watch on the refreshed process list.");
-    if (!response.ok) throw Error("Could not identify the systemd service. Try the service selector.");
-    const result=await response.json();
-    return result.unit;
-  });
-}
-
-byId("service-refresh").addEventListener("click",loadServiceChoices);
-byId("service-choice").addEventListener("change",(event)=>{
-  byId("service-watch").disabled=serviceBusy||!event.target.value;
-});
-byId("watch-service").addEventListener("submit",(event)=>{
-  event.preventDefault();
-  const unit=byId("service-choice").value;
-  if (unit) saveWatch(()=>unit);
-});
 byId("prev-page").addEventListener("click",()=>{processPage=Math.max(1,processPage-1);loadProcesses();});
 byId("next-page").addEventListener("click",()=>{processPage++;loadProcesses();});
 byId("process-sort").addEventListener("change",resetProcesses);
@@ -820,9 +840,9 @@ function setField(form,name,value) {
 
 function populateSettings() {
   const monitor=byId("monitor-settings"),alerts=byId("alert-settings");
-  for (const name of ["interval","history_enabled","history_interval","retention","record_cores"]) setField(monitor,name,config[name]);
+  for (const name of ["interval","history_enabled","history_interval","retention","record_cores","show_gpu","show_gram"]) setField(monitor,name,config[name]);
   setField(monitor,"services",(config.services||[]).join("\n"));
-  byId("recorded-fields").replaceChildren(...["cpu","temperature","ram","swap","disk","download","upload"].map((key)=>{
+  byId("recorded-fields").replaceChildren(...["cpu","temperature","ram","swap","disk","download","upload","gpu","gram"].map((key)=>{
     const label=node("label",undefined,"check");
     const check=node("input");check.type="checkbox";check.name="metric-"+key;check.checked=(config.history_fields||[]).includes(key);
     label.append(check,node("span",metrics[key][0]));return label;
@@ -902,7 +922,7 @@ async function saveSettings(event,isAlert) {
     }
   } else {
     for (const name of ["interval","history_interval","retention"]) update[name]=Number(values.get(name));
-    for (const name of ["history_enabled","record_cores"]) update[name]=values.has(name);
+    for (const name of ["history_enabled","record_cores","show_gpu","show_gram"]) update[name]=values.has(name);
     update.history_fields=[...values.keys()].filter((name)=>name.startsWith("metric-")).map((name)=>name.slice(7));
     update.services=String(values.get("services")).split(/[\n,]+/).map((text)=>text.trim()).filter(Boolean);
   }
@@ -912,7 +932,9 @@ async function saveSettings(event,isAlert) {
     if (response.status===401) {loginView();return;}
     if (!response.ok) {status.textContent="Check the intervals, unit names or rule limits.";return;}
     config=update;
-    status.textContent=isAlert?"Alert rules saved.":"Settings saved. Restart PiTakt if you changed recording.";
+    const saved=await response.json();
+    status.textContent=isAlert?"Alert rules saved.":saved.restart_required?
+      "Settings saved. Restart PiTakt to apply recording changes.":"Settings saved.";
   } catch {
     status.textContent="Could not save settings.";
   } finally {button.disabled=false;}

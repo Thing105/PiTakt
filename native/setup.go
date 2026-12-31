@@ -18,7 +18,7 @@ import (
 )
 
 const initialConfig = `[history]
-enabled = false
+enabled = true
 
 [ntfy]
 enabled = false

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,106 +16,162 @@ import (
 
 const systemd = "org.freedesktop.systemd1"
 const managerPath = "/org/freedesktop/systemd1"
+const userServicePrefix = "user:"
 
 type serviceReader struct {
-	conn *dbus.Conn
+	system *dbus.Conn
+	user   *dbus.Conn
 }
 
 func (s *serviceReader) close() {
-	if s.conn != nil {
-		_ = s.conn.Close()
-		s.conn = nil
+	for _, conn := range []*dbus.Conn{s.system, s.user} {
+		if conn != nil {
+			_ = conn.Close()
+		}
 	}
+	s.system, s.user = nil, nil
 }
 
-func (s *serviceReader) states(units []string) map[string]string {
+func connectManager(user bool) (*dbus.Conn, error) {
+	if user {
+		return dbus.Connect("unix:path=/run/user/" + strconv.Itoa(os.Getuid()) + "/bus")
+	}
+	return dbus.ConnectSystemBus()
+}
+
+func (s *serviceReader) manager(user bool) *dbus.Conn {
+	slot := &s.system
+	if user {
+		slot = &s.user
+	}
+	if *slot != nil {
+		if (*slot).Connected() {
+			return *slot
+		}
+		_ = (*slot).Close()
+	}
+	*slot, _ = connectManager(user)
+	return *slot
+}
+
+func validWatchedUnit(unit string) bool {
+	name, _ := strings.CutPrefix(unit, userServicePrefix)
+	return unitPattern.MatchString(name) && !strings.HasPrefix(name, userServicePrefix)
+}
+
+func (s *serviceReader) states(units []string) (map[string]string, map[string]string) {
 	status := make(map[string]string, len(units))
+	groups := make(map[string]string, len(units))
 	for _, name := range units {
 		status[name] = "unknown"
 	}
-	if len(units) == 0 {
-		return status
-	}
-	if s.conn == nil || !s.conn.Connected() {
-		s.close()
-		conn, err := dbus.ConnectSystemBus()
-		if err != nil {
-			return status
-		}
-		s.conn = conn
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	manager := s.conn.Object(systemd, managerPath)
-	for _, name := range units {
+	for _, key := range units {
+		name, user := strings.CutPrefix(key, userServicePrefix)
+		conn := s.manager(user)
+		if conn == nil {
+			continue
+		}
+		manager := conn.Object(systemd, managerPath)
 		var path dbus.ObjectPath
 		err := manager.CallWithContext(ctx, systemd+".Manager.GetUnit", 0, name).Store(&path)
 		if err != nil {
 			var failure dbus.Error
 			if errors.As(err, &failure) && failure.Name == systemd+".NoSuchUnit" {
-				status[name] = "inactive"
+				status[key] = "inactive"
 			}
 			continue
 		}
 		var result dbus.Variant
-		err = s.conn.Object(systemd, path).CallWithContext(
+		err = conn.Object(systemd, path).CallWithContext(
 			ctx, "org.freedesktop.DBus.Properties.Get", 0, systemd+".Unit", "ActiveState",
 		).Store(&result)
 		if value, ok := result.Value().(string); err == nil && ok {
-			status[name] = value
+			status[key] = value
+			if value == "active" {
+				err := conn.Object(systemd, path).CallWithContext(ctx,
+					"org.freedesktop.DBus.Properties.Get", 0, systemd+".Service", "ControlGroup").Store(&result)
+				if group, ok := result.Value().(string); err == nil && ok && validGroup(group) {
+					groups[key] = group
+				}
+			}
 		}
 	}
-	return status
+	return status, groups
 }
 
-type unitStatus struct {
-	Name, Description, LoadState, ActiveState, SubState, Following string
-	Path                                                           dbus.ObjectPath
-	JobID                                                          uint32
-	JobType                                                        string
-	JobPath                                                        dbus.ObjectPath
+func validGroup(group string) bool {
+	return strings.HasPrefix(group, "/") && group != "/" && filepath.Clean(group) == group
 }
 
-func activeUnits(ctx context.Context, conn *dbus.Conn) ([]string, error) {
-	var units []unitStatus
-	err := conn.Object(systemd, managerPath).CallWithContext(ctx, systemd+".Manager.ListUnitsFiltered", 0, []string{"active"}).Store(&units)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, min(256, len(units)))
-	for _, unit := range units {
-		if unit.SubState == "running" && unitPattern.MatchString(unit.Name) {
-			names = append(names, unit.Name)
+func processGroup(pid int) string {
+	for _, line := range strings.Split(read("/proc/"+strconv.Itoa(pid)+"/cgroup"), "\n") {
+		if group, ok := strings.CutPrefix(line, "0::"); ok && validGroup(group) {
+			return group
 		}
 	}
-	sort.Strings(names)
-	return names, nil
+	return ""
 }
 
-func (app *application) availableServices(w http.ResponseWriter, r *http.Request) {
-	if !app.authorize(w, r) {
-		return
+func serviceNameInGroup(group string) string {
+	if uid, child, user := userManagerGroup(group); user {
+		if uid == os.Getuid() {
+			for _, part := range strings.Split(child, "/") {
+				if unitPattern.MatchString(part) {
+					return userServicePrefix + part
+				}
+			}
+		}
+		return ""
 	}
-	if !app.discovery.TryLock() {
-		reject(w, 429)
-		return
+	for _, part := range strings.Split(group, "/") {
+		if unitPattern.MatchString(part) {
+			return part
+		}
 	}
-	defer app.discovery.Unlock()
-	conn, err := dbus.ConnectSystemBus()
-	if err != nil {
-		reject(w, 503)
-		return
+	return ""
+}
+
+func userManagerGroup(group string) (int, string, bool) {
+	tail, ok := strings.CutPrefix(group, "/user.slice/user-")
+	if !ok {
+		return 0, "", false
 	}
-	defer conn.Close()
-	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-	defer cancel()
-	names, err := activeUnits(ctx, conn)
-	if err != nil {
-		reject(w, 503)
-		return
+	owner, rest, ok := strings.Cut(tail, ".slice/")
+	if !ok {
+		return 0, "", false
 	}
-	jsonResponse(w, 200, object{"units": names})
+	uid, err := strconv.Atoi(owner)
+	if err != nil || uid < 0 {
+		return 0, "", false
+	}
+	wrapper := "user@" + owner + ".service"
+	if rest == wrapper {
+		return uid, "", true
+	}
+	child, ok := strings.CutPrefix(rest, wrapper+"/")
+	return uid, child, ok
+}
+
+func watchedService(group, canonical string, watched []string, groups map[string]string) string {
+	if slices.Contains(watched, canonical) {
+		return canonical
+	}
+	for _, unit := range watched {
+		if _, _, user := userManagerGroup(group); user && !strings.HasPrefix(unit, userServicePrefix) {
+			continue
+		}
+		path := groups[unit]
+		if path != "" && (group == path || strings.HasPrefix(group, path+"/")) {
+			return unit
+		}
+	}
+	return ""
+}
+
+func (r taskRow) hasCurrentPID() bool {
+	return r.PID > 0 && r.Started != 0 && processStart(uint64(r.PID)) == r.Started
 }
 
 func processStart(pid uint64) uint64 {
@@ -171,7 +229,13 @@ func (app *application) serviceForProcess(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer app.discovery.Unlock()
-	conn, err := dbus.ConnectSystemBus()
+	group := processGroup(int(pid))
+	uid, _, user := userManagerGroup(group)
+	if user && (uid != os.Getuid() || serviceNameInGroup(group) == "") {
+		jsonResponse(w, 200, object{"unit": "", "watched": false})
+		return
+	}
+	conn, err := connectManager(user)
 	if err != nil {
 		reject(w, 503)
 		return
@@ -184,9 +248,22 @@ func (app *application) serviceForProcess(w http.ResponseWriter, r *http.Request
 		reject(w, 503)
 		return
 	}
-	if processStart(pid) != start {
+	if processStart(pid) != start || group != processGroup(int(pid)) {
 		reject(w, 409)
 		return
 	}
-	jsonResponse(w, 200, object{"unit": name})
+	if user && name != "" {
+		name = userServicePrefix + name
+	} else if strings.HasPrefix(name, "user@") {
+		name = ""
+	}
+	var groups map[string]string
+	if current := app.current.Load(); current != nil {
+		groups = current.serviceGroups
+	}
+	watched := watchedService(group, name, app.watchedUnits(), groups)
+	if watched != "" {
+		name = watched
+	}
+	jsonResponse(w, 200, object{"unit": name, "watched": watched != ""})
 }

@@ -14,7 +14,8 @@ separate from the multi-day soak. See the [measured workloads](docs/performance.
 
 Before the first release, repeat a clean install on the target Pi, then run
 the multi-day soak. Expand hardware coverage to more Raspberry Pi models
-and a non-WSL AMD64 system. GPU telemetry remains a separate feature.
+and a non-WSL AMD64 system with compatible DRM counters. GPU telemetry for
+other drivers and the WSL DirectX bridge remains open.
 
 Run the extended Raspberry Pi soak test during preparation for the first
 release. Before then, use short isolated install, compatibility and resource

@@ -26,7 +26,9 @@ the password hash and keeps the selected password out of its data files.
 The dashboard still requires at least 12 characters for a replacement password.
 The default data directory is `~/.config/pitakt-native` on Linux, or
 `$XDG_CONFIG_HOME/pitakt-native` if set. Existing credentials stay in place
-if you run `init` again. History and ntfy are off after setup.
+if you run `init` again. New profiles record the standard system metrics and
+per-core CPU to SQLite once a minute. GPU and graphics memory recording and
+ntfy notifications are opt-in.
 
 These are local preview wheels. Publication and the release soak test are
 still pending.
@@ -100,6 +102,24 @@ track up to 16 systemd services, for example `AdGuardHome.service`. Sampling
 and service changes apply immediately. Restart the backend for changes to
 recording and retention.
 
+Toggle **Watch** next to a process to change the monitored systemd unit or
+edit unit names in **Settings**. While SQLite is enabled, watched units
+have their own CPU and memory series in **History**. Process, thread and service
+CPU are expressed as percentages of the total CPU capacity. Service memory is the cgroup's current
+usage in bytes. If the memory controller is unavailable, PiTakt sums readable
+process resident memory instead. Shared pages may then be counted in more
+than one process. Service accounting requires systemd and cgroup v2.
+Use `user:pitakt-native.service` in Settings for a unit in the same user's
+systemd manager. User and system units have independent settings and
+history, even when their unit names match.
+
+The optional **GPU** and **Graphics memory** cards read Linux DRM sensors
+where available. The current system-wide counters use DRM device attributes
+such as AMDGPU's `gpu_busy_percent` and `mem_info_vram_used`. When GPU recording
+is selected, services can include GPU activity and graphics memory from
+per-process DRM counters if the driver and account expose them. GPUs without
+these counters and services inaccessible to PiTakt report unavailable values.
+
 The Alerts page configures the delivery server, topic, access token, priority,
 retries and alert rules. Changes apply while PiTakt is running. Web connection
 settings are saved in the private `ntfy-settings.json` file and take precedence
@@ -153,7 +173,8 @@ CPU core counts follow the logical processors visible to Linux. History
 can record up to 128 core series per sample. Firmware flags use the
 platform's `vcgencmd` where available. PiTakt reads service state through the
 systemd system bus. On WSL, it sees the Linux virtual machine's metrics.
-GPU devices are outside the current dashboard.
+WSL's DirectX GPU bridge does not supply the DRM counters used by these
+optional panels.
 
 The installer configures a systemd user service and preserves an existing
 native profile. A fresh install test followed by a longer soak and the

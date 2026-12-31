@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Resolve a watched process to its own systemd user unit when available.
+- Show process, thread and watched-service CPU as a share of total CPU capacity in live views and history.
+- Toggle service monitoring from the process list and keep the state in sync with Settings.
+- Record watched systemd service resources and add optional GPU and graphics memory charts.
+- Enable SQLite by default for standard system metrics and CPU cores on new native profiles.
 - Install PiTakt from source or a pip wheel and enable a systemd user service.
 - Report the local and LAN addresses and the certificate fingerprint at setup.
 - Record up to 128 logical CPU core series and query chart buckets in grouped SQLite reads.

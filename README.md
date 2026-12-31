@@ -23,9 +23,9 @@ for HTTPS, iPhone and Android.
 
 Live CPU graphs follow the logical processors visible to Linux. SQLite can
 record up to 128 per-core series. Platform-specific sensors and systemd
-information depend on the host. GPU telemetry is currently outside the
-dashboard. See the [measured workloads](docs/performance.md) for Pi and WSL
-results.
+information depend on the host. Optional GPU and graphics memory panels
+use compatible Linux DRM counters. See the [measured workloads](docs/performance.md)
+for Pi and WSL results.
 
 See [history](docs/history.md), [ntfy alerts](docs/ntfy.md), the
 [native backend guide](native/README.md), [architecture](docs/architecture.md),

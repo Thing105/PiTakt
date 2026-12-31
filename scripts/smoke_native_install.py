@@ -76,8 +76,18 @@ def smoke(executable):
             with http.open(base + "/api/live", timeout=5) as response:
                 assert json.load(response)["data"]["cores"]
             with http.open(base + "/api/history", timeout=5) as response:
-                assert not json.load(response)["enabled"]
-            assert not (data / "history.sqlite").exists()
+                history = json.load(response)
+                assert history["enabled"] and history["rows"]
+                assert set(history["fields"]) == {
+                    "cpu",
+                    "temperature",
+                    "ram",
+                    "swap",
+                    "disk",
+                    "download",
+                    "upload",
+                }
+            assert (data / "history.sqlite").is_file()
             status = Path(f"/proc/{child.pid}/status")
             executable_path = status.with_name("exe").resolve()
             assert (

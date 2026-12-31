@@ -22,6 +22,8 @@ type dashboardSettings struct {
 	Retention       int             `json:"retention"`
 	HistoryFields   []string        `json:"history_fields"`
 	RecordCores     bool            `json:"record_cores"`
+	ShowGPU         bool            `json:"show_gpu"`
+	ShowGRAM        bool            `json:"show_gram"`
 	Automatic       bool            `json:"automatic"`
 	Recovery        bool            `json:"recovery"`
 	Rules           map[string]rule `json:"rules"`
@@ -39,7 +41,8 @@ func dashboardFrom(c settings) dashboardSettings {
 	return dashboardSettings{
 		Interval: c.Interval, Services: c.Services, HistoryEnabled: c.History.Enabled,
 		HistoryInterval: c.History.Interval, Retention: c.History.Days, HistoryFields: c.History.Fields,
-		RecordCores: c.History.Cores, Automatic: c.Ntfy.Automatic, Recovery: c.Ntfy.Recovery, Rules: rules,
+		RecordCores: c.History.Cores, ShowGPU: c.ShowGPU, ShowGRAM: c.ShowGRAM,
+		Automatic: c.Ntfy.Automatic, Recovery: c.Ntfy.Recovery, Rules: rules,
 	}
 }
 
@@ -51,7 +54,7 @@ func (d dashboardSettings) apply(c *settings) error {
 		return errors.New("invalid interval, retention or list size")
 	}
 	for i, unit := range d.Services {
-		if !unitPattern.MatchString(unit) || slices.Contains(d.Services[:i], unit) {
+		if !validWatchedUnit(unit) || slices.Contains(d.Services[:i], unit) {
 			return errors.New("invalid service")
 		}
 	}
@@ -78,6 +81,7 @@ func (d dashboardSettings) apply(c *settings) error {
 		return errors.New("temperature warning must be lower than critical")
 	}
 	c.Interval, c.Services = d.Interval, d.Services
+	c.ShowGPU, c.ShowGRAM = d.ShowGPU, d.ShowGRAM
 	if len(d.Services) > 0 {
 		c.Modules.Services = true
 	}
@@ -128,7 +132,7 @@ func (app *application) dashboardSettings(w http.ResponseWriter, r *http.Request
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
-	d := dashboardSettings{}
+	d := dashboardSettings{ShowGPU: c.ShowGPU, ShowGRAM: c.ShowGRAM}
 	var extra any
 	if dec.Decode(&d) != nil || dec.Decode(&extra) != io.EOF || d.apply(&c) != nil {
 		reject(w, 400)
@@ -138,7 +142,10 @@ func (app *application) dashboardSettings(w http.ResponseWriter, r *http.Request
 		reject(w, 503)
 		return
 	}
-	jsonResponse(w, 200, object{"saved": true, "restart_required": true})
+	restart := app.c.History.Enabled != d.HistoryEnabled || app.c.History.Interval != d.HistoryInterval ||
+		app.c.History.Days != d.Retention || app.c.History.Cores != d.RecordCores ||
+		!slices.Equal(app.c.History.Fields, d.HistoryFields)
+	jsonResponse(w, 200, object{"saved": true, "restart_required": restart})
 }
 
 func (app *application) saveDashboard(d dashboardSettings) error {
@@ -176,7 +183,7 @@ func (app *application) watchService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unit, action := data["unit"], data["action"]
-	if !unitPattern.MatchString(unit) || (action != "watch" && action != "unwatch") {
+	if !validWatchedUnit(unit) || (action != "watch" && action != "unwatch") {
 		reject(w, 400)
 		return
 	}
@@ -241,6 +248,24 @@ func (app *application) processPage(w http.ResponseWriter, r *http.Request) {
 		rank(rows, len(rows), order == "ram")
 	}
 	start := min((page-1)*25, len(rows))
-	jsonResponse(w, 200, object{"rows": rows[start:min(start+25, len(rows))], "total": len(rows), "page_size": 25,
-		"limited": len(current.processList) >= 4096, "enabled": app.c.Modules.Processes})
+	watched := app.watchedUnits()
+	visible := rows[start:min(start+25, len(rows))]
+	for i := range visible {
+		if !visible[i].hasCurrentPID() {
+			continue
+		}
+		group := processGroup(visible[i].PID)
+		visible[i].Service = serviceNameInGroup(group)
+		visible[i].Watched = watchedService(group, visible[i].Service, watched, current.serviceGroups)
+	}
+	jsonResponse(w, 200, object{"rows": visible, "total": len(rows), "page_size": 25,
+		"watched_services": watched,
+		"limited":          len(current.processList) >= 4096, "enabled": app.c.Modules.Processes})
+}
+
+func (app *application) watchedUnits() []string {
+	if prefs := app.livePrefs.Load(); prefs != nil {
+		return prefs.Services
+	}
+	return app.c.Services
 }
