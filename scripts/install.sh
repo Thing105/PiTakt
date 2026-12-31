@@ -129,6 +129,20 @@ for address in dict.fromkeys(preferred + assigned):
 '
 }
 
+suggest_lan_name() {
+    local reply
+    if command -v busctl >/dev/null &&
+        reply=$(busctl --timeout=2s call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null) &&
+        [[ "$reply" =~ ^s[[:space:]]\"([^\"]+)\"$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return
+    fi
+    local host
+    host=$(hostname)
+    [[ "$host" == *.* ]] || host+=.local
+    printf '%s\n' "$host"
+}
+
 prompt_profile() {
     local answer suggestion entered confirmed suggested_name
     local LC_ALL=C
@@ -149,8 +163,7 @@ prompt_profile() {
         done
     fi
     if [[ -n "$lan_host" && -z "$lan_name" ]]; then
-        suggested_name=$(hostname)
-        [[ "$suggested_name" == *.* ]] || suggested_name+=.local
+        suggested_name=$(suggest_lan_name)
         [[ "$suggested_name" =~ $name_pattern ]] || suggested_name=ip
         while true; do
             read -r -p "LAN hostname [$suggested_name] (type ip to use the address only): " answer

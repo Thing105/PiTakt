@@ -120,27 +120,36 @@ func (app *application) testNotification(w http.ResponseWriter, r *http.Request)
 	}
 	app.preferences.Lock()
 	defer app.preferences.Unlock()
-	active := app.ntfy.Load()
-	if active == nil || active.notifier == nil {
+	var notifier *notification
+	nextTest := &app.nextTest
+	if strings.HasPrefix(r.URL.Path, "/api/webhook/") {
+		nextTest = &app.nextWebhookTest
+		if active := app.webhook.Load(); active != nil {
+			notifier = active.notifier
+		}
+	} else if active := app.ntfy.Load(); active != nil {
+		notifier = active.notifier
+	}
+	if notifier == nil {
 		reject(w, 404)
 		return
 	}
 	var batch []string
-	if r.URL.Path == "/api/ntfy/test-alerts" {
-		configured := app.c.Rules
-		if prefs := app.livePrefs.Load(); prefs != nil {
-			configured = prefs.Rules
-		}
+	configured := app.c.Rules
+	if prefs := app.livePrefs.Load(); prefs != nil {
+		configured = prefs.Rules
+	}
+	if strings.HasSuffix(r.URL.Path, "/test-alerts") {
 		batch = enabledAlertKeys(configured)
 		if len(batch) == 0 {
 			reject(w, 422)
 			return
 		}
 	}
-	if time.Now().Before(app.nextTest) || !active.notifier.submitTest(batch, app.current.Load) {
+	if time.Now().Before(*nextTest) || !notifier.submitTest(batch, configured, app.current.Load) {
 		reject(w, 429)
 		return
 	}
-	app.nextTest = time.Now().Add(30 * time.Second)
+	*nextTest = time.Now().Add(30 * time.Second)
 	jsonResponse(w, 202, object{"status": "pending", "total": len(batch)})
 }

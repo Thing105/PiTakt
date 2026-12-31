@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-var sampleTables = []string{"samples", "core_samples", "gpu_samples", "service_samples"}
+var sampleTables = []string{"samples", "core_samples", "gpu_samples", "service_samples", "cpu_frequency", "throttle_events"}
 
 func validExtremaRange(value string) bool { return value == "all" || windows[value] > 0 }
 
@@ -147,6 +147,9 @@ func (h *history) clear(ctx context.Context) error {
 	}
 	clear(h.pending)
 	h.pending = h.pending[:0]
+	clear(h.throttling)
+	h.throttling = h.throttling[:0]
+	h.lastThrottle = nil
 	h.due, h.lastWrite, h.retryAfter = time.Time{}, time.Time{}, time.Time{}
 	return nil
 }
@@ -208,7 +211,8 @@ func (h *history) export(ctx context.Context, out io.Writer, logicalCPUs int, no
 			"swap": "percent", "disk": "percent", "download": "bytes_per_second",
 			"upload": "bytes_per_second", "gpu": "percent", "gram": "bytes",
 			"service_cpu": "percent_of_total_cpu", "service_ram": "bytes",
-			"core_readings": "percent_by_zero_based_core_index"},
+			"core_readings": "percent_by_zero_based_core_index", "frequency_mhz": "megahertz",
+			"throttling_active": "1_active_0_inactive_null_unknown"},
 	})
 	if err != nil {
 		return err
@@ -227,6 +231,10 @@ func (h *history) export(ctx context.Context, out io.Writer, logicalCPUs int, no
 			append([]string{"timestamp"}, fields...), false, nil},
 		{"cores", "SELECT ts, readings FROM core_samples ORDER BY ts",
 			[]string{"timestamp", "core_readings"}, true, nil},
+		{"cpu_frequency", "SELECT ts, mhz FROM cpu_frequency ORDER BY ts",
+			[]string{"timestamp", "frequency_mhz"}, false, nil},
+		{"throttling_events", "SELECT ts, active FROM throttle_events ORDER BY ts",
+			[]string{"timestamp", "throttling_active"}, false, nil},
 		{"services", `SELECT s.ts,s.unit,` + normalizedServiceCPU + `,s.ram,s.gpu,s.gram
 			FROM service_samples AS s LEFT JOIN service_cpu_capacity AS capacity ON capacity.ts = s.ts ORDER BY s.ts,s.unit`,
 			[]string{"timestamp", "unit", "cpu", "ram", "gpu", "gram"}, false, []any{max(1, logicalCPUs)}},

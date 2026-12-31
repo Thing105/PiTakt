@@ -86,23 +86,73 @@ type testDelivery struct {
 type delivery struct {
 	accepted bool
 }
+type alertEvent struct {
+	Source    string    `json:"source"`
+	Host      string    `json:"host,omitempty"`
+	Rule      string    `json:"rule,omitempty"`
+	State     string    `json:"state"`
+	Test      bool      `json:"test"`
+	Value     *float64  `json:"value"`
+	Threshold *int      `json:"threshold"`
+	Unit      string    `json:"unit,omitempty"`
+	Message   string    `json:"message"`
+	Time      time.Time `json:"timestamp"`
+}
+
+func createAlert(key string, sample *reading, value *float64, threshold int, recovery, test bool) alertEvent {
+	event := alertEvent{Source: "PiTakt", Rule: key, State: "triggered", Test: test, Value: value,
+		Threshold: &threshold, Unit: "percent", Message: alertMessage(key, sample, value, recovery), Time: time.Now().UTC()}
+	if sample != nil {
+		event.Host, _ = sample.body["host"].(string)
+		event.Time = sample.now.UTC()
+	}
+	if recovery {
+		event.State = "recovered"
+	}
+	if test {
+		event.Message = "[TEST] " + event.Message
+	}
+	switch key {
+	case "temperature", "critical":
+		event.Unit = "celsius"
+	case "voltage", "throttle":
+		event.Unit = "flag"
+	}
+	return event
+}
+
 type job struct {
 	delivery *delivery
-	message  string
+	event    alertEvent
 	recovery bool
 }
 type notification struct {
-	c      ntfySettings
-	token  string
-	mu     sync.Mutex
-	test   testDelivery
-	jobs   chan job
-	client *http.Client
-	ctx    context.Context
+	retries int
+	request func(context.Context, alertEvent) (*http.Request, error)
+	mu      sync.Mutex
+	test    testDelivery
+	jobs    chan job
+	client  *http.Client
+	ctx     context.Context
 }
 
 func openNotifier(ctx context.Context, c ntfySettings, token string) *notification {
-	n := &notification{c: c, token: token, test: testDelivery{State: "idle"}, jobs: make(chan job, 8), ctx: ctx}
+	return openDelivery(ctx, c.Retries, func(ctx context.Context, event alertEvent) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Server, "/")+"/"+c.Topic, strings.NewReader(event.Message))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+		req.Header.Set("Priority", string(rune('0'+c.Priority)))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return req, nil
+	})
+}
+
+func openDelivery(ctx context.Context, retries int, request func(context.Context, alertEvent) (*http.Request, error)) *notification {
+	n := &notification{retries: retries, request: request, test: testDelivery{State: "idle"}, jobs: make(chan job, 8), ctx: ctx}
 	n.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	go n.work()
@@ -116,9 +166,9 @@ func (n *notification) work() {
 			return
 		case j := <-n.jobs:
 			if !j.recovery {
-				j.delivery.accepted = n.post(n.ctx, j.message)
+				j.delivery.accepted = n.post(n.ctx, j.event)
 			} else if j.delivery.accepted {
-				n.post(n.ctx, j.message)
+				n.post(n.ctx, j.event)
 			}
 		}
 	}
@@ -129,22 +179,26 @@ func (n *notification) status() testDelivery {
 	return n.test
 }
 
-func (n *notification) submitTest(keys []string, latest func() *reading) bool {
+func (n *notification) submitTest(keys []string, configured map[string]rule, latest func() *reading) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.test.State == "pending" {
 		return false
 	}
 	n.test = testDelivery{State: "pending", Total: len(keys)}
-	go n.runTest(keys, latest)
+	go n.runTest(keys, configured, latest)
 	return true
 }
 
-func (n *notification) runTest(keys []string, latest func() *reading) {
+func (n *notification) runTest(keys []string, configured map[string]rule, latest func() *reading) {
 	ctx, cancel := context.WithTimeout(n.ctx, 75*time.Second)
 	defer cancel()
 	if len(keys) == 0 {
-		n.finishTest(n.post(ctx, testMessage))
+		event := alertEvent{Source: "PiTakt", State: "test", Test: true, Message: testMessage, Time: time.Now().UTC()}
+		if sample := latest(); sample != nil {
+			event.Host, _ = sample.body["host"].(string)
+		}
+		n.finishTest(n.post(ctx, event))
 		return
 	}
 	sent := 0
@@ -160,8 +214,8 @@ func (n *notification) runTest(keys []string, latest func() *reading) {
 			}
 		}
 		sample := latest()
-		message := "[TEST] " + alertMessage(key, sample, alertValue(sample, key), false)
-		if n.post(ctx, message) {
+		event := createAlert(key, sample, alertValue(sample, key), configured[key].Threshold, false, true)
+		if n.post(ctx, event) {
 			n.mu.Lock()
 			sent++
 			n.test.Sent = sent
@@ -190,16 +244,11 @@ func (n *notification) submit(j job) bool {
 		return false
 	}
 }
-func (n *notification) post(ctx context.Context, message string) bool {
-	for attempt := 0; attempt <= n.c.Retries; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(n.c.Server, "/")+"/"+n.c.Topic, strings.NewReader(message))
+func (n *notification) post(ctx context.Context, event alertEvent) bool {
+	for attempt := 0; attempt <= n.retries; attempt++ {
+		req, err := n.request(ctx, event)
 		if err != nil {
 			return false
-		}
-		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-		req.Header.Set("Priority", string(rune('0'+n.c.Priority)))
-		if n.token != "" {
-			req.Header.Set("Authorization", "Bearer "+n.token)
 		}
 		resp, err := n.client.Do(req)
 		if err == nil {
@@ -217,7 +266,7 @@ func (n *notification) post(ctx context.Context, message string) bool {
 				return false
 			}
 		}
-		if attempt == n.c.Retries {
+		if attempt == n.retries {
 			return false
 		}
 		timer := time.NewTimer(time.Second << attempt)
@@ -263,7 +312,7 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 		if state.open {
 			if *val < threshold && *val <= threshold-float64(rule.Hysteresis) {
 				if c.Ntfy.Recovery && state.event != nil {
-					n.submit(job{delivery: state.event, message: alertMessage(key, &s, val, true), recovery: true})
+					n.submit(job{delivery: state.event, event: createAlert(key, &s, val, rule.Threshold, true, false), recovery: true})
 				}
 				state.open = false
 				state.event = nil
@@ -282,7 +331,7 @@ func (r *rules) apply(c settings, n *notification, s reading) {
 			continue
 		}
 		event := &delivery{}
-		if n.submit(job{delivery: event, message: alertMessage(key, &s, val, false)}) {
+		if n.submit(job{delivery: event, event: createAlert(key, &s, val, rule.Threshold, false, false)}) {
 			state.event = event
 		}
 		state.open = true

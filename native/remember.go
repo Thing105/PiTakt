@@ -11,12 +11,14 @@ import (
 	"time"
 )
 
-const rememberLifetime = 30 * 24 * time.Hour
+const rememberCookieMaxAge = 400 * 24 * 60 * 60
+const rememberCookieRenewal = 14 * 24 * time.Hour
 const rememberedFile = "remembered-sessions.json"
 const sessionLimit = 32
 
 type rememberedSession struct {
-	Expiry time.Time `json:"expiry"`
+	Expiry time.Time `json:"expiry,omitzero"`
+	Issued time.Time `json:"issued,omitzero"`
 	TLS    bool      `json:"tls"`
 }
 
@@ -55,12 +57,25 @@ func (app *application) loadRemembered() {
 		return
 	}
 	now := time.Now()
+	migrated := make(map[string]session, len(stored.Sessions))
+	hasLegacy := false
 	for id, entry := range stored.Sessions {
 		if _, err := hex.DecodeString(id); err == nil && len(id) == 64 &&
-			entry.Expiry.After(now) && !entry.Expiry.After(now.Add(rememberLifetime)) &&
+			(entry.Expiry.IsZero() || entry.Expiry.After(now)) &&
 			(entry.TLS || app.c.Secure) {
-			app.sessions[id] = session{expiry: entry.Expiry, window: now, tls: entry.TLS, remembered: true}
+			issued := entry.Issued
+			if issued.IsZero() {
+				issued = now
+			}
+			current := session{expiry: entry.Expiry, issued: issued, window: now, tls: entry.TLS, remembered: true}
+			app.sessions[id] = current
+			current.expiry = time.Time{}
+			migrated[id] = current
+			hasLegacy = hasLegacy || !entry.Expiry.IsZero()
 		}
+	}
+	if hasLegacy && app.saveRemembered(migrated) == nil {
+		app.sessions = migrated
 	}
 }
 
@@ -68,7 +83,7 @@ func (app *application) saveRemembered(next map[string]session) error {
 	stored := rememberedSessions{Account: app.rememberedAccount(), Sessions: make(map[string]rememberedSession)}
 	for id, entry := range next {
 		if entry.remembered {
-			stored.Sessions[id] = rememberedSession{Expiry: entry.expiry, TLS: entry.tls}
+			stored.Sessions[id] = rememberedSession{Expiry: entry.expiry, Issued: entry.issued, TLS: entry.tls}
 		}
 	}
 	path := filepath.Join(app.dir, rememberedFile)

@@ -26,10 +26,26 @@ from pitakt.ntfy import TEST_MESSAGE
 
 
 @contextmanager
-def local_ntfy(tls_dir=None, token="", alarm_received=None, alert_tests=None):
+def local_ntfy(
+    tls_dir=None, token="", alarm_received=None, alert_tests=None, webhook_tests=None
+):
     received = Event()
 
     class Receiver(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            if (
+                self.path != "/webhook"
+                or self.headers.get("Content-Type") != "application/json"
+                or webhook_tests is None
+            ):
+                self.send_error(400)
+                return
+            webhook_tests.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            self.send_response(204)
+            self.end_headers()
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path != "/test" or (

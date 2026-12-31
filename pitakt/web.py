@@ -23,6 +23,8 @@ ASSETS = {
     "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/assets/app.css": ("app.css", "text/css; charset=utf-8"),
     "/assets/pitakt-icon.png": ("pitakt-icon.png", "image/png"),
+    "/assets/ntfy-google-play.png": ("ntfy-google-play.png", "image/png"),
+    "/assets/ntfy-app-store.png": ("ntfy-app-store.png", "image/png"),
 }
 SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),

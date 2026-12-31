@@ -50,9 +50,11 @@ initialization before installing the CA on your device. The CA signing key
 is used only during setup. An existing TLS installation can point
 `lan_ca_cert` at its public DER CA certificate to enable these controls.
 
-On HTTPS, **Keep me signed in for 30 days** persists the session across
-PiTakt and browser restarts. Signing out or changing the password revokes
-the saved session. Only session token digests are saved in the data directory.
+On HTTPS, **Keep me signed in** persists the session across PiTakt and
+browser restarts. PiTakt sets no server-side expiration and periodically
+renews the browser cookie during use. Browser cookie limits still apply.
+Signing out revokes the current session. Changing account credentials
+revokes all sessions. Only token digests are stored in the data directory.
 
 To access the dashboard over HTTP from the same private IPv4 subnet, add
 these top-level settings to `config.toml` and restart PiTakt:

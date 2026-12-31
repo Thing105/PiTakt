@@ -41,30 +41,36 @@ func (app *application) logicalCPUs() int {
 
 type session struct {
 	expiry, window time.Time
+	issued, renew  time.Time
 	requests       int
 	tls            bool
 	remembered     bool
 }
 
+func (s session) expired(now time.Time) bool {
+	return !s.expiry.IsZero() && !now.Before(s.expiry)
+}
+
 type application struct {
-	c                       settings
-	auth                    credentials
-	cookieScope             string
-	dir, assets             string
-	current                 atomic.Pointer[reading]
-	mu                      sync.Mutex
-	sessions                map[string]session
-	nextLogin, nextPassword time.Time
-	history                 *history
-	historySlot             chan struct{}
-	serverCtx               context.Context
-	ntfy                    atomic.Pointer[ntfyRuntime]
-	nextTest                time.Time
-	updates                 atomic.Pointer[packageUpdates]
-	preferences             sync.Mutex
-	discovery               sync.Mutex
-	livePrefs               atomic.Pointer[dashboardSettings]
-	enrollment              *lanEnrollment
+	c                         settings
+	auth                      credentials
+	cookieScope               string
+	dir, assets               string
+	current                   atomic.Pointer[reading]
+	mu                        sync.Mutex
+	sessions                  map[string]session
+	nextLogin, nextPassword   time.Time
+	history                   *history
+	historySlot               chan struct{}
+	serverCtx                 context.Context
+	ntfy                      atomic.Pointer[ntfyRuntime]
+	webhook                   atomic.Pointer[webhookRuntime]
+	nextTest, nextWebhookTest time.Time
+	updates                   atomic.Pointer[packageUpdates]
+	preferences               sync.Mutex
+	discovery                 sync.Mutex
+	livePrefs                 atomic.Pointer[dashboardSettings]
+	enrollment                *lanEnrollment
 }
 
 func jsonResponse(w http.ResponseWriter, code int, payload any) {
@@ -108,15 +114,19 @@ func (app *application) sessionCookieName(r *http.Request) string {
 	return name
 }
 
-func (app *application) token(r *http.Request) string {
+func (app *application) sessionToken(r *http.Request) string {
 	c, err := r.Cookie(app.sessionCookieName(r))
-	if err != nil {
+	if err != nil || len(c.Value) != 43 {
 		return ""
 	}
-	if len(c.Value) != 43 {
-		return ""
+	return c.Value
+}
+
+func (app *application) token(r *http.Request) string {
+	if cookie := app.sessionToken(r); cookie != "" {
+		return digest(cookie)
 	}
-	return digest(c.Value)
+	return ""
 }
 
 func (app *application) cookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
@@ -149,7 +159,7 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 	sessions := maps.Clone(app.sessions)
 	changed := remember
 	for key, s := range sessions {
-		if !now.Before(s.expiry) {
+		if s.expired(now) {
 			delete(sessions, key)
 			changed = changed || s.remembered
 		}
@@ -161,8 +171,8 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 		var oldestKey string
 		var oldest time.Time
 		for key, s := range sessions {
-			if oldest.IsZero() || s.expiry.Before(oldest) {
-				oldest, oldestKey = s.expiry, key
+			if oldestKey == "" || s.issued.Before(oldest) {
+				oldest, oldestKey = s.issued, key
 			}
 		}
 		changed = changed || sessions[oldestKey].remembered
@@ -174,13 +184,15 @@ func (app *application) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := base64.RawURLEncoding.EncodeToString(raw)
-	lifetime := time.Duration(app.c.SessionMinutes) * time.Minute
+	next := session{issued: now, window: now, tls: r.TLS != nil, remembered: remember}
 	maxAge := 0
 	if remember {
-		lifetime = rememberLifetime
-		maxAge = int(lifetime / time.Second)
+		next.renew = now.Add(rememberCookieRenewal)
+		maxAge = rememberCookieMaxAge
+	} else {
+		next.expiry = now.Add(time.Duration(app.c.SessionMinutes) * time.Minute)
 	}
-	sessions[digest(key)] = session{expiry: now.Add(lifetime), window: now, tls: r.TLS != nil, remembered: remember}
+	sessions[digest(key)] = next
 	if changed && app.saveRemembered(sessions) != nil {
 		reject(w, 503)
 		return
@@ -196,7 +208,7 @@ func (app *application) authorize(w http.ResponseWriter, r *http.Request) bool {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	known, ok := app.sessions[key]
-	if !ok || !now.Before(known.expiry) {
+	if !ok || known.expired(now) {
 		delete(app.sessions, key)
 		reject(w, 401)
 		return false
@@ -214,6 +226,10 @@ func (app *application) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	known.requests++
+	if known.remembered && r.Method == http.MethodGet && r.URL.Path == "/api/live" && !now.Before(known.renew) {
+		app.cookie(w, r, app.sessionToken(r), rememberCookieMaxAge)
+		known.renew = now.Add(rememberCookieRenewal)
+	}
 	app.sessions[key] = known
 	return true
 }
@@ -302,6 +318,11 @@ func (app *application) handler() http.Handler {
 			http.ServeFile(w, r, filepath.Join(app.assets, name))
 		})
 	}
+	for _, name := range []string{"ntfy-google-play.png", "ntfy-app-store.png"} {
+		mux.HandleFunc("GET /assets/"+name, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, filepath.Join(app.assets, name))
+		})
+	}
 	mux.HandleFunc("POST /api/login", app.login)
 	mux.HandleFunc("GET /api/login/options", app.loginOptions)
 	mux.HandleFunc("GET /lan-ca.cer", app.downloadCA)
@@ -351,7 +372,8 @@ func (app *application) handler() http.Handler {
 		state := "disabled"
 		var alertTest *testDelivery
 		publisher := app.ntfy.Load()
-		if publisher != nil && publisher.notifier != nil {
+		deliveryEnabled := publisher != nil && publisher.notifier != nil
+		if deliveryEnabled {
 			report := publisher.notifier.status()
 			state = report.State
 			if report.Total > 0 {
@@ -365,7 +387,11 @@ func (app *application) handler() http.Handler {
 			automatic, configuredRules = preferences.Automatic, preferences.Rules
 		}
 		payload := object{"interval": interval, "data": current.body, "ntfy_test": state, "ntfy_alert_test": alertTest, "package_updates": app.updates.Load(), "version": version}
-		if state != "disabled" && automatic {
+		if webhook := app.webhook.Load(); webhook != nil && webhook.notifier != nil {
+			payload["webhook_test"] = webhook.notifier.status()
+			deliveryEnabled = true
+		}
+		if automatic {
 			limits := make(map[string]int, len(configuredRules))
 			for key, rule := range configuredRules {
 				if rule.Enabled {
@@ -373,6 +399,7 @@ func (app *application) handler() http.Handler {
 				}
 			}
 			payload["alert_thresholds"] = limits
+			payload["alert_delivery"] = deliveryEnabled
 		}
 		jsonResponse(w, 200, payload)
 	})
@@ -405,6 +432,9 @@ func (app *application) handler() http.Handler {
 		if err == nil && r.URL.Query().Get("services") == "1" {
 			payload["services"], err = app.history.queryServices(ctx, payload, app.watchedUnits(), app.logicalCPUs())
 		}
+		if err == nil && r.URL.Query().Get("performance") == "1" {
+			payload["performance"], err = app.history.queryPerformance(ctx, payload)
+		}
 		if err != nil {
 			reject(w, 503)
 			return
@@ -415,6 +445,10 @@ func (app *application) handler() http.Handler {
 	mux.HandleFunc("POST /api/ntfy/settings", app.ntfySettings)
 	mux.HandleFunc("POST /api/ntfy/test", app.testNotification)
 	mux.HandleFunc("POST /api/ntfy/test-alerts", app.testNotification)
+	mux.HandleFunc("GET /api/webhook/settings", app.webhookSettings)
+	mux.HandleFunc("POST /api/webhook/settings", app.webhookSettings)
+	mux.HandleFunc("POST /api/webhook/test", app.testNotification)
+	mux.HandleFunc("POST /api/webhook/test-alerts", app.testNotification)
 	slots := make(chan struct{}, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
@@ -567,9 +601,14 @@ func run() error {
 		return err
 	}
 	app.activateNtfy(profile)
+	webhookProfile, err := loadWebhookProfile(*dir)
+	if err != nil {
+		return err
+	}
+	app.activateWebhook(webhookProfile)
 	go app.checkUpdates(ctx)
 	sampler := newSampler()
-	rules := rules{state: make(map[string]*ruleState)}
+	ntfyRules, webhookRules := rules{state: make(map[string]*ruleState)}, rules{state: make(map[string]*ruleState)}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -579,6 +618,7 @@ func run() error {
 		active := c
 		var applied *dashboardSettings
 		var publisher *ntfyRuntime
+		var webhook *webhookRuntime
 		for {
 			if preferences := app.livePrefs.Load(); preferences != nil && applied != preferences {
 				if active.Interval != preferences.Interval {
@@ -589,7 +629,8 @@ func run() error {
 				active.ShowGPU, active.ShowGRAM = preferences.ShowGPU, preferences.ShowGRAM
 				active.Modules.Services = c.Modules.Services || len(active.Services) > 0
 				if active.Ntfy.Automatic != preferences.Automatic || !maps.Equal(active.Rules, preferences.Rules) {
-					clear(rules.state)
+					clear(ntfyRules.state)
+					clear(webhookRules.state)
 				}
 				active.Ntfy.Automatic, active.Ntfy.Recovery, active.Rules = preferences.Automatic, preferences.Recovery, preferences.Rules
 				applied = preferences
@@ -600,16 +641,23 @@ func run() error {
 				app.history.sample(current)
 			}
 			if next := app.ntfy.Load(); next != publisher {
-				clear(rules.state)
+				clear(ntfyRules.state)
 				publisher = next
 			}
 			if publisher != nil && publisher.notifier != nil && active.Ntfy.Automatic {
-				rules.apply(active, publisher.notifier, current)
+				ntfyRules.apply(active, publisher.notifier, current)
+			}
+			if next := app.webhook.Load(); next != webhook {
+				clear(webhookRules.state)
+				webhook = next
+			}
+			if webhook != nil && webhook.notifier != nil && active.Ntfy.Automatic {
+				webhookRules.apply(active, webhook.notifier, current)
 			}
 			select {
 			case <-ctx.Done():
 				if app.history != nil {
-					if err := app.history.flush(time.Now()); err != nil {
+					if err := app.history.finish(time.Now()); err != nil {
 						log.Print("Could not save final history batch")
 					}
 				}

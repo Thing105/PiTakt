@@ -31,10 +31,10 @@
       <main>
         <section id="signin" class="panel login" hidden>
           <h1>Sign in</h1>
-          <form id="login">
-            <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
-            <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
-              <label id="remember-login" class="check" hidden><input name="remember" type="checkbox"> Keep me signed in for 30 days</label>
+          <form id="login" method="post" action="/api/login">
+            <label for="login-username">Username<input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64"></label>
+            <label for="login-password">Password<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+            <label id="remember-login" class="check" hidden><input name="remember" type="checkbox"> Keep me signed in</label>
             <button class="primary">Sign in</button>
           </form>
           <p id="login-status" class="meta" role="status"></p>
@@ -97,22 +97,33 @@
                   <button type="button" id="history-refresh">Refresh</button>
                   <a class="button-link" href="/api/history/export" download>Export JSON</a>
                 </div>
-                <p id="history-status" class="meta history-status" role="status"></p>
               </div>
               <div class="history-scroll" tabindex="0" role="region" aria-label="Recorded charts">
+                <section id="performance-history" class="history-card" hidden>
+                  <h3><span class="icon cpu" aria-hidden="true"></span>CPU performance</h3>
+                  <div class="core-charts performance-charts" id="performance-plots"></div>
+                  <p class="meta" id="performance-legend"></p>
+                  <details id="performance-events" hidden>
+                    <summary>Observed throttling intervals</summary>
+                    <ul id="performance-event-list" class="meta"></ul>
+                  </details>
+                </section>
                 <div id="history-charts"></div>
                 <div id="service-history-charts"></div>
               </div>
+              <footer class="history-footer">
+                <p id="history-status" class="meta" role="status"></p>
+              </footer>
             </section>
           </section>
           <section id="view-processes" hidden>
-            <section class="panel">
+            <section class="panel process-panel">
               <div class="section-header"><h2><span class="icon processes" aria-hidden="true"></span>Processes</h2><span class="meta" id="process-total" role="status"></span></div>
               <p id="watch-status" class="meta" role="status"></p>
               <div class="process-controls"><label>Find a process <input id="process-search" type="search" maxlength="80" placeholder="Name or PID"></label>
                 <label>Sort by <select id="process-sort"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="pid">PID</option></select></label></div>
-              <div class="table-wrap"><table class="process-table"><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Service</th></tr></thead><tbody id="process-list"></tbody></table></div>
-              <div class="pagination"><button id="prev-page" type="button">Previous</button><span id="process-page" class="meta"></span><button id="next-page" type="button">Next</button></div>
+              <div class="table-wrap process-table-scroll" id="process-table-scroll" role="region" aria-label="Process table" tabindex="0"><table class="process-table"><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Service</th></tr></thead><tbody id="process-list"></tbody></table></div>
+              <footer class="pagination"><button id="prev-page" type="button">Previous</button><span id="process-page" class="meta"></span><button id="next-page" type="button">Next</button></footer>
             </section>
           </section>
           <section id="view-settings" hidden>
@@ -166,9 +177,18 @@ systemctl --user start pitakt-native.service</code></pre>
             </section>
           </section>
           <section id="view-alerts" hidden>
+            <div class="delivery-tabs" role="tablist" aria-label="Delivery destinations">
+              <button type="button" role="tab" id="ntfy-tab" aria-controls="ntfy-destination" aria-selected="true">ntfy</button>
+              <button type="button" role="tab" id="webhook-tab" aria-controls="webhook-destination" aria-selected="false" tabindex="-1">Custom API</button>
+            </div>
+            <div id="ntfy-destination" role="tabpanel" aria-labelledby="ntfy-tab">
             <section class="panel settings-panel">
               <h2><span class="icon alerts" aria-hidden="true"></span>ntfy connection</h2>
-              <form id="ntfy-settings">
+              <div class="ntfy-stores">
+                <a id="store-google" href="https://play.google.com/store/apps/details?id=io.heckel.ntfy"><img class="store-code" src="/assets/ntfy-google-play.png" width="104" height="104" alt="">Google Play</a>
+                <a id="store-apple" href="https://apps.apple.com/us/app/ntfy/id1625396347"><img class="store-code" src="/assets/ntfy-app-store.png" width="104" height="104" alt="">App Store</a>
+              </div>
+              <form id="ntfy-settings" method="post" action="/api/ntfy/settings">
                 <fieldset id="ntfy-fields" disabled>
                   <label class="check"><input name="enabled" type="checkbox"> Enable ntfy</label>
                   <label>Server URL<input name="server" type="url" placeholder="https://ntfy.sh" maxlength="1024" required></label>
@@ -183,6 +203,42 @@ systemctl --user start pitakt-native.service</code></pre>
               </form>
               <p class="meta" id="ntfy-config-status" role="status"></p>
             </section>
+            <section class="panel settings-panel" id="ntfy-panel" hidden>
+              <h2>Test delivery</h2>
+              <div class="process-controls">
+                <button type="button" id="ntfy-test">Send test notification</button>
+                <button type="button" id="ntfy-test-alerts" hidden>Test enabled alerts</button>
+              </div>
+              <p id="ntfy-status" class="meta" role="status"></p><p id="ntfy-feedback" class="meta" role="status"></p>
+            </section>
+            </div>
+            <div id="webhook-destination" role="tabpanel" aria-labelledby="webhook-tab" hidden>
+            <section class="panel settings-panel">
+              <h2><span class="icon alerts" aria-hidden="true"></span>Custom API</h2>
+              <form id="webhook-settings" method="post" action="/api/webhook/settings">
+                <fieldset id="webhook-fields" disabled>
+                  <label class="check"><input name="enabled" type="checkbox"> Enable custom API</label>
+                  <label>Endpoint URL<input name="url" type="url" maxlength="1024" placeholder="https://example.net/alerts"></label>
+                  <label>HTTP method <select name="method"><option value="POST">POST</option><option value="PUT">PUT</option></select></label>
+                  <label>Delivery retries <input name="retries" type="number" min="0" max="3" required></label>
+                  <label>Bearer token<input name="token" type="password" maxlength="256" autocomplete="new-password" aria-describedby="webhook-token-status"></label>
+                  <p class="meta" id="webhook-token-status"></p>
+                  <label class="check"><input name="clear_token" type="checkbox"> Remove saved bearer token</label>
+                  <p class="meta">PiTakt sends JSON with the rule, reading, threshold and message. HTTPS is required for tokens. Local IP addresses can use HTTP without a token.</p>
+                  <button class="primary" type="submit">Save connection</button>
+                </fieldset>
+              </form>
+              <p class="meta" id="webhook-config-status" role="status"></p>
+            </section>
+            <section class="panel settings-panel" id="webhook-panel" hidden>
+              <h2>Test delivery</h2>
+              <div class="process-controls">
+                <button type="button" id="webhook-test">Send test notification</button>
+                <button type="button" id="webhook-test-alerts">Test enabled alerts</button>
+              </div>
+              <p id="webhook-status" class="meta" role="status"></p><p id="webhook-feedback" class="meta" role="status"></p>
+            </section>
+            </div>
             <section class="panel settings-panel">
               <h2><span class="icon alerts" aria-hidden="true"></span>Alert rules</h2>
               <form id="alert-settings">
@@ -194,14 +250,6 @@ systemctl --user start pitakt-native.service</code></pre>
                 </fieldset>
               </form>
               <p id="alerts-status" class="meta" role="status"></p>
-            </section>
-            <section class="panel settings-panel" id="ntfy-panel" hidden>
-              <div class="section-header"><h2>Test delivery</h2></div>
-              <div class="process-controls">
-                <button type="button" id="ntfy-test">Send test notification</button>
-                <button type="button" id="ntfy-test-alerts" hidden>Test enabled alerts</button>
-              </div>
-              <p id="ntfy-status" class="meta" role="status"></p><p id="ntfy-feedback" class="meta" role="status"></p>
             </section>
           </section>
         </div>

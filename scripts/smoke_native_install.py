@@ -74,8 +74,9 @@ def smoke(executable):
             with http.open(login, timeout=5) as response:
                 assert response.status == 200
             with http.open(base + "/api/live", timeout=5) as response:
-                assert json.load(response)["data"]["cores"]
-            with http.open(base + "/api/history", timeout=5) as response:
+                live = json.load(response)["data"]
+                assert live["cores"]
+            with http.open(base + "/api/history?performance=1", timeout=5) as response:
                 history = json.load(response)
                 assert history["enabled"] and history["rows"]
                 assert set(history["fields"]) == {
@@ -87,6 +88,10 @@ def smoke(executable):
                     "download",
                     "upload",
                 }
+                if live["mhz"] is not None:
+                    assert history["performance"]["frequency"]
+                if live["throttle"] is not None:
+                    assert isinstance(history["performance"]["throttle"][-1][1], bool)
             assert (data / "history.sqlite").is_file()
             with http.open(base + "/api/history/extrema", timeout=5) as response:
                 extrema = json.load(response)
