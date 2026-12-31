@@ -18,7 +18,7 @@ const chartReadouts = new WeakMap();
 let current = location.pathname.slice(1);
 if (!(current in modules)) current = "monitor";
 let sample, liveInterval = 5, epoch = 0, polling = false, liveTimer;
-let archive, archiveRange, archiveDue = 0, archiveID = 0, archiveRetry;
+let archive, archiveRange, archiveTag, archivePath, archiveDue = 0, archiveID = 0, archiveRetry;
 let processPage = 1, processID = 0, processDue = 0, searchTimer;
 let config, chartFrame;
 const sendingTests = new Set();
@@ -53,8 +53,9 @@ byId("theme").addEventListener("click", () => {
   queueCharts();
 });
 
-function request(path, data) {
+function request(path, data, headers) {
   const options = {signal: AbortSignal.timeout(7000)};
+  if (headers) options.headers=headers;
   if (data !== undefined) {
     options.method = "POST";
     options.headers = {"Content-Type":"application/json","X-PiTakt":"1"};
@@ -71,6 +72,7 @@ function loginView() {
   processID++;
   sample = archive = config = undefined;
   archiveRange = undefined;
+  archiveTag = archivePath = undefined;
   archiveDue = processDue = 0;
   extrema = undefined;
   extremaDue = 0;
@@ -920,10 +922,13 @@ async function scheduleHistory(force=false) {
   queueCharts();
   try {
     const cores=current==="history"||opened.has("cores");
-    const response=await request("history?range="+encodeURIComponent(range)+(cores?"&cores=1":"")+
-      (current==="history"?"&services=1&performance=1":""));
+    const path="history?range="+encodeURIComponent(range)+(cores?"&cores=1":"")+
+      (current==="history"?"&services=1&performance=1":"");
+    const headers=archive&&archiveTag&&archivePath===path?{"If-None-Match":archiveTag}:undefined;
+    const response=await request(path,undefined,headers);
     if (generation!==epoch||id!==archiveID||range!==wantedArchive()) return;
     if (response.status===401) {loginView();return;}
+    if (response.status===304) return;
     if (response.status===429) {
       archiveDue=Date.now()+350;
       archiveRetry=setTimeout(()=>scheduleHistory(),400);
@@ -933,6 +938,8 @@ async function scheduleHistory(force=false) {
     const data=await response.json();
     if (generation!==epoch||id!==archiveID||range!==wantedArchive()) return;
     archive=data;
+    archivePath=path;
+    archiveTag=response.headers.get("ETag");
     byId("history-controls").hidden=!data.enabled;
     if (!data.enabled) archiveDue=Date.now()+30000;
   } catch {
@@ -1333,6 +1340,7 @@ byId("clear-history").addEventListener("click",async(event)=>{
     archiveID++;
     archive=extrema=undefined;
     archiveRange=undefined;
+    archiveTag=archivePath=undefined;
     archiveDue=extremaDue=0;
     drawExtrema();
     status.textContent="Recorded measurements deleted.";

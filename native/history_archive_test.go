@@ -4,9 +4,42 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
+
+func TestHistoryETagSkipsQueryAndChangesWithNewSamples(t *testing.T) {
+	app := dashboardFixture(t)
+	db, err := openHistory(app.c, app.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.db.Close()
+	app.history, app.historySlot = db, make(chan struct{}, 1)
+	const path = "/api/history?range=7d&cores=1&services=1&performance=1"
+	first := requestDashboard(app, http.MethodGet, path, nil, false)
+	if first.Code != 200 || first.Header().Get("ETag") == "" {
+		t.Fatalf("initial history returned %d and no reusable tag", first.Code)
+	}
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.AddCookie(&http.Cookie{Name: cookieName, Value: fixtureSession})
+	request.Header.Set("If-None-Match", first.Header().Get("ETag"))
+	reply := httptest.NewRecorder()
+	app.historySlot <- struct{}{}
+	app.handler().ServeHTTP(reply, request)
+	<-app.historySlot
+	if reply.Code != 304 || reply.Body.Len() != 0 {
+		t.Fatalf("unchanged history returned %d", reply.Code)
+	}
+	db.sample(reading{now: time.Now(), values: map[string]*float64{"cpu": fp(25)}})
+	reply = httptest.NewRecorder()
+	app.handler().ServeHTTP(reply, request)
+	if reply.Code != 200 || reply.Header().Get("ETag") == first.Header().Get("ETag") {
+		t.Fatalf("new sample did not invalidate the tag: %d", reply.Code)
+	}
+}
 
 func TestHistoryArchiveExtremaExportAndClear(t *testing.T) {
 	var c settings

@@ -1,5 +1,93 @@
 # Development measurements
 
+## Five-minute full-load benchmark
+
+The test ran on a Raspberry Pi 4 Model B Rev 1.5 with four ARM64 cores,
+927,316 KiB of reported RAM, Debian 13 and kernel
+`6.18.65+rpt-rpi-v8`. The usual PiTakt service stayed online. Its process
+and data directory were separate from the benchmark. The CPU governor was
+`ondemand`, the maximum configured frequency was 1,800 MHz and the
+hardware reported no real throttling during the system check.
+
+The starting SQLite database occupied 1,996 of 2,048 allowed 4 KiB
+pages (7.80 MiB). It contained 6,462 system, core, GPU and frequency
+samples, 1,393 throttling observations and 103,392 service samples
+across 16 watched units. The fixture covered 29 days and populated
+every metric, including GPU and graphics memory.
+
+The native sampler ran every second and SQLite recorded every five
+seconds. Authenticated HTTPS clients read live metrics and processes
+every second, rotated through all four chart ranges every two
+seconds, requested extrema, and downloaded a complete JSON export
+every 30 seconds. History queries included cores, services and CPU
+performance. The benchmark build executes the real sampler first,
+then supplies repeatable readings that alternate through all eight
+alarm thresholds. Both ntfy and the custom API delivered alarm and
+recovery messages to temporary HTTPS receivers on the Pi. No hardware
+was intentionally overheated or undervolted.
+
+CPU is PiTakt's process CPU time divided by measured wall time. On this
+four-core Pi, 100% of one core is 25% of total CPU capacity. Peak RAM is
+the kernel's `VmHWM`; process swap was sampled every 250 milliseconds.
+The benchmark also tracks CPU time for child helpers separately.
+External clients, the local test receiver and the existing PiTakt process
+are outside these process measurements.
+
+| Run | Duration | Peak RSS | Process swap | Mean CPU, one core | Mean export | Fast history reuses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reference `453a762` | 300.04 s | 20,744 KiB | 0 KiB | 161.76% | 12.08 s | 0 |
+| Conditional history and streamed JSON row encoding | 300.00 s | 21,052 KiB | 0 KiB | 60.05% | 1.68 s | 57 |
+| Compact service charts, bounded TLS connection reuse and 9 MiB ARM64 Go memory target | 300.26 s | 20,300 KiB | 0 KiB | 82.31% | 3.45 s | 48 |
+
+Each run completed 300 live reads, 300 process reads and ten exports,
+transferring 151–160 MiB of JSON. SQLite recorded 60 new system samples
+per run and passed its integrity check. Neither the live nor the history
+client saw unexpected HTTP statuses. Both destinations received 160 alerts
+and 152 recoveries in each of the first two runs, and 152 alerts and
+152 recoveries in the final run.
+
+The largest improvement came from writing export rows directly into
+a bounded buffer instead of sorting and encoding a new map for every
+record. A conditional chart request reuses the visible snapshot until
+the database revision or time window advances. The first optimization
+cut CPU use and export time substantially, but its peak exceeded the
+20,480 KiB RAM target. The lower ARM64 memory target added CPU cost
+compared with the first optimization. The final implementation met the
+RAM and process-swap targets, used 49% less process CPU than the reference
+and exported about 71% faster. It took 82.32% of one core when child
+helpers are included. The Pi started the final run at 37.0 °C and ended
+at 36.5 °C.
+
+### Resource budget from this workload
+
+- **Process memory.** Reserve about 24 MiB per PiTakt process for planning
+  under this workload, plus memory for Linux and other services. Actual
+  peak process RSS in the final run was 19.82 MiB, 180 KiB below the
+  acceptance threshold, with 0 KiB observed process swap.
+- **CPU.** Allow roughly one logical core of this Pi 4 during sustained
+  concurrent dashboard, archive, export and notification activity. Mean
+  PiTakt CPU was about 20.6% of the four-core machine. The first 30-second
+  interval averaged 92% of one core.
+- **Storage.** Allow at least 32 MiB for SQLite, one large temporary JSON
+  export and headroom for database writes, plus the installed package.
+  The final run wrote about 206 MiB because it performed ten complete
+  exports in five minutes. This write rate describes the stress workload.
+
+To reproduce, build the benchmark-only binary on Linux with Go, then run
+it on the target Linux host with Python 3 and OpenSSL. Pass a private
+IPv4 address assigned to that host; the script selects unused test ports
+and creates its own profile, credentials and certificates.
+
+```sh
+mkdir -p .native-build/full-load
+python scripts/native_load_benchmark.py build --arch arm64 \
+  --output .native-build/full-load/pitakt-bench-arm64
+python scripts/native_load_benchmark.py run \
+  --binary .native-build/full-load/pitakt-bench-arm64 \
+  --assets pitakt/static --lan-ip 192.168.1.20 --seconds 300 \
+  --output .native-build/full-load/result.json
+```
+
 ## Native installer preview benchmark
 
 | Platform | Workload | Duration | Peak process RSS | Observed swap | Mean process CPU |

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -145,6 +147,7 @@ func (h *history) clear(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	h.revision.Add(1)
 	clear(h.pending)
 	h.pending = h.pending[:0]
 	clear(h.throttling)
@@ -204,7 +207,6 @@ func (h *history) export(ctx context.Context, out io.Writer, logicalCPUs int, no
 	}
 	defer tx.Rollback()
 	w := bufio.NewWriterSize(out, 16*1024)
-	enc := json.NewEncoder(w)
 	metadata, err := json.Marshal(object{
 		"schema_version": 1, "exported_at": now.UTC(), "time_unit": "unix_seconds_utc",
 		"units": object{"cpu": "percent", "temperature": "celsius", "ram": "percent",
@@ -243,7 +245,7 @@ func (h *history) export(ctx context.Context, out io.Writer, logicalCPUs int, no
 		if _, err := w.WriteString(",\n\"" + table.name + "\":["); err != nil {
 			return err
 		}
-		if err := exportRows(ctx, tx, w, enc, table.query, table.columns, table.rawCoreValues, table.args); err != nil {
+		if err := exportRows(ctx, tx, w, table.query, table.columns, table.rawCoreValues, table.args); err != nil {
 			return err
 		}
 		if err := w.WriteByte(']'); err != nil {
@@ -256,7 +258,7 @@ func (h *history) export(ctx context.Context, out io.Writer, logicalCPUs int, no
 	return w.Flush()
 }
 
-func exportRows(ctx context.Context, tx *sql.Tx, w *bufio.Writer, enc *json.Encoder, query string, columns []string, rawCoreValues bool, args []any) error {
+func exportRows(ctx context.Context, tx *sql.Tx, w *bufio.Writer, query string, columns []string, rawCoreValues bool, args []any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -266,7 +268,11 @@ func exportRows(ctx context.Context, tx *sql.Tx, w *bufio.Writer, enc *json.Enco
 	for i := range values {
 		dest[i] = &values[i]
 	}
-	record := make(object, len(columns))
+	keys := make([]string, len(columns))
+	for i, column := range columns {
+		keys[i] = strconv.Quote(column) + ":"
+	}
+	record := make([]byte, 0, 256)
 	first := true
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
@@ -278,20 +284,44 @@ func exportRows(ctx context.Context, tx *sql.Tx, w *bufio.Writer, enc *json.Enco
 			}
 		}
 		first = false
-		for i, column := range columns {
-			record[column] = values[i]
-		}
-		if rawCoreValues {
-			switch value := values[1].(type) {
-			case []byte:
-				record["core_readings"] = json.RawMessage(value)
-			case string:
-				record["core_readings"] = json.RawMessage(value)
+		record = append(record[:0], '{')
+		for i, value := range values {
+			if i != 0 {
+				record = append(record, ',')
+			}
+			record = append(record, keys[i]...)
+			if rawCoreValues && i == 1 {
+				switch raw := value.(type) {
+				case []byte:
+					value = json.RawMessage(raw)
+				case string:
+					value = json.RawMessage(raw)
+				}
+			}
+			record, err = appendExportValue(record, value)
+			if err != nil {
+				return err
 			}
 		}
-		if err := enc.Encode(record); err != nil {
+		record = append(record, '}', '\n')
+		if _, err := w.Write(record); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
+}
+
+func appendExportValue(record []byte, value any) ([]byte, error) {
+	switch value := value.(type) {
+	case nil:
+		return append(record, "null"...), nil
+	case int64:
+		return strconv.AppendInt(record, value, 10), nil
+	case float64:
+		if !math.IsNaN(value) && !math.IsInf(value, 0) {
+			return strconv.AppendFloat(record, value, 'g', -1, 64), nil
+		}
+	}
+	encoded, err := json.Marshal(value)
+	return append(record, encoded...), err
 }
