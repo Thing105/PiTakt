@@ -1,9 +1,11 @@
 # PiTakt
 
 PiTakt is a lightweight monitoring dashboard for Raspberry Pi and other Linux
-systems. It shows live CPU, temperatures, memory, storage, network interfaces,
-processes and systemd services. It records configurable SQLite history locally
-and can send alerts and recoveries through ntfy or a custom HTTP API.
+systems, developed as an alternative to Glances and RPi-Monitor with local
+history and configurable alerts. It shows live CPU, temperatures, memory,
+storage, network interfaces, processes and systemd services. It records
+history in SQLite and sends alerts and recoveries through ntfy or a custom
+HTTP API.
 
 <p align="center">
   <a href="docs/images/monitor-desktop-dark.png"><img src="docs/images/monitor-desktop-dark.png" width="69%" alt="PiTakt on desktop in dark mode with history charts, CPU cores and service status"></a>
@@ -63,3 +65,9 @@ development and compatibility tests.
 
 PiTakt uses the [MIT license](LICENSE). Wheels carry the notices for their
 bundled Go dependencies. The Python backend also uses Waitress and tomli-w.
+
+## AI-assisted development
+
+PiTakt is an independently maintained open-source project developed with the
+assistance of AI coding tools. Project direction, feature requirements,
+testing and release decisions are managed by its maintainer.
