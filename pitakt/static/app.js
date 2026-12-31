@@ -229,7 +229,9 @@ function buildCards() {
     panel.append(box);
     if (key !== "cores") byId("cards").append(panel);
     cards.set(key,{panel,button,value,detail,limits,extremes,meter,box,note,charts,legend,bars});
-    button.addEventListener("click",() => {
+    const fullPanel = key === "cpu" || key === "cores";
+    (fullPanel ? panel : button).addEventListener("click",(event) => {
+      if (event.target.closest(".plot-area")) return;
       if (opened.has(key)) opened.delete(key);
       else opened.add(key);
       const show = opened.has(key);
