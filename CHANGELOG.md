@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prepare GitHub Release wheels for ARM64 and AMD64, and support verified downloads and profile-preserving updates in the installer.
 - Make the whole CPU and CPU cores cards clickable, give the desktop core meters more room, and use slim scrollbars with transparent tracks.
 - Reduce ARM64 standby CPU use by limiting Go scheduler overhead and collecting process details, interface addresses and package updates on dashboard demand.
 - Queue automatic alerts before history writes and retry admission when a destination's queue is full.
