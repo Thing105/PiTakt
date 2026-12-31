@@ -43,7 +43,10 @@ buckets with averages of the committed samples and the latest timestamp in each
 bucket. Buckets without any rows are omitted. Invalid ranges return HTTP 400,
 concurrent history requests can return HTTP 429 and database errors return
 HTTP 503. All buckets in a response use the same SQLite snapshot even while
-retention removes old rows. The live endpoint remains independent.
+retention removes old rows. Native chart responses include an ETag. Send it
+back in `If-None-Match` on an identical query to reuse the current chart
+snapshot with HTTP 304 until a recording or time-window change requires
+a refresh. The live endpoint remains independent.
 
 See the [native benchmark commands](../native/README.md) to check query
 responses, retention, normal shutdown and resource use in an isolated

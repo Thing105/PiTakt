@@ -153,7 +153,8 @@ func openNotifier(ctx context.Context, c ntfySettings, token string) *notificati
 
 func openDelivery(ctx context.Context, retries int, request func(context.Context, alertEvent) (*http.Request, error)) *notification {
 	n := &notification{retries: retries, request: request, test: testDelivery{State: "idle"}, jobs: make(chan job, 8), ctx: ctx}
-	n.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
+	n.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
+		MaxIdleConns: 1, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 2, IdleConnTimeout: 15 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	go n.work()
 	return n

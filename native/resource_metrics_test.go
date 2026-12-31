@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,7 +43,10 @@ func TestHistoryKeepsServiceAndGPUReadingsSeparate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := services["task.service"]
+	var service [][]any
+	if err := json.Unmarshal(services["task.service"], &service); err != nil {
+		t.Fatal(err)
+	}
 	if len(service) != 3 || service[0][1] != 10.0 || service[1][1] != 20.0 || service[2][1] != 31.0 ||
 		service[2][2] != 4194304.0 || service[2][3] != 12.0 || service[2][4] != 524288.0 || len(services["empty.service"]) != 0 {
 		t.Fatalf("unexpected service rows: %v", services)

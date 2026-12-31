@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reuse unchanged History snapshots and notification connections, and reduce allocation churn in SQLite export and service charts.
 - Add ntfy app store links with offline QR codes and an independent custom JSON API destination for alerts.
 - Keep the latest recording status visible in the History footer while the charts scroll.
 - Compare CPU clock and temperature on a shared history timeline with observed throttling intervals.

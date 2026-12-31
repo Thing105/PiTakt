@@ -635,7 +635,10 @@ def main():
                             page.get_by_role("img", name=f"Memory history over {label}")
                         ).to_be_visible()
                     with page.expect_response(
-                        lambda response: "/api/history" in response.url and response.ok,
+                        lambda response: (
+                            "/api/history?" in response.url
+                            and (response.ok or response.status == 304)
+                        ),
                         timeout=11_000,
                     ):
                         pass

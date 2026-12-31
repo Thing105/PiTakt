@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -419,6 +420,24 @@ func (app *application) handler() http.Handler {
 			jsonResponse(w, 200, object{"enabled": false, "fields": []string{}, "rows": [][]any{}})
 			return
 		}
+		query := r.URL.Query()
+		cores := query.Get("cores") == "1" && app.history.cores
+		services, performance := query.Get("services") == "1", query.Get("performance") == "1"
+		var units []string
+		var logicalCPUs int
+		if services {
+			units, logicalCPUs = app.watchedUnits(), app.logicalCPUs()
+		}
+		version := strconv.FormatInt(app.history.revision.Load(), 10) + "/" +
+			strconv.FormatInt(time.Now().Unix()/60, 10) + "/" + window + "/" + strconv.FormatBool(cores) +
+			strconv.FormatBool(services) + strconv.FormatBool(performance) + "/" + strconv.Itoa(logicalCPUs) +
+			"/" + strings.Join(units, ",")
+		etag := "W/\"" + digest(version) + "\""
+		if r.Header.Get("If-None-Match") == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		if !app.acquireHistory(w) {
 			return
 		}
@@ -426,19 +445,20 @@ func (app *application) handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		payload, err := app.history.query(ctx, window)
-		if err == nil && r.URL.Query().Get("cores") == "1" && app.history.cores {
+		if err == nil && cores {
 			payload["cores"], err = app.history.queryCores(ctx, window)
 		}
-		if err == nil && r.URL.Query().Get("services") == "1" {
-			payload["services"], err = app.history.queryServices(ctx, payload, app.watchedUnits(), app.logicalCPUs())
+		if err == nil && services {
+			payload["services"], err = app.history.queryServices(ctx, payload, units, logicalCPUs)
 		}
-		if err == nil && r.URL.Query().Get("performance") == "1" {
+		if err == nil && performance {
 			payload["performance"], err = app.history.queryPerformance(ctx, payload)
 		}
 		if err != nil {
 			reject(w, 503)
 			return
 		}
+		w.Header().Set("ETag", etag)
 		jsonResponse(w, 200, payload)
 	})
 	mux.HandleFunc("GET /api/ntfy/settings", app.ntfySettings)
@@ -519,7 +539,11 @@ func run() error {
 		return errors.New("pass --assets-dir when running an unpackaged build")
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(10 * 1024 * 1024)
+		limitMiB := int64(10)
+		if runtime.GOARCH == "arm64" {
+			limitMiB = 9
+		}
+		debug.SetMemoryLimit(limitMiB * 1024 * 1024)
 	}
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(50)

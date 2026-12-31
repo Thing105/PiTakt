@@ -7,8 +7,10 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -26,6 +28,7 @@ type point struct {
 
 type history struct {
 	mu                         sync.Mutex
+	revision                   atomic.Int64
 	db                         *sql.DB
 	fields                     []string
 	cores                      bool
@@ -84,10 +87,12 @@ func openHistory(c settings, dir string) (*history, error) {
 		db.Close()
 		return nil, err
 	}
-	return &history{db: db, fields: c.History.Fields, cores: c.History.Cores, interval: time.Duration(c.History.Interval) * time.Second,
+	h := &history{db: db, fields: c.History.Fields, cores: c.History.Cores, interval: time.Duration(c.History.Interval) * time.Second,
 		recordGPU: slices.Contains(c.History.Fields, "gpu"), recordGRAM: slices.Contains(c.History.Fields, "gram"),
 		timeToKeep: time.Duration(c.History.Days) * 24 * time.Hour, pending: make([]point, 0, 32),
-		throttling: make([]throttleEvent, 0, 32)}, nil
+		throttling: make([]throttleEvent, 0, 32)}
+	h.revision.Store(time.Now().UnixNano())
+	return h, nil
 }
 
 func (h *history) sample(r reading) {
@@ -246,6 +251,7 @@ func (h *history) flushLocked(now time.Time) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	h.revision.Add(1)
 	clear(h.pending)
 	h.pending = h.pending[:0]
 	clear(h.throttling)
@@ -334,8 +340,8 @@ const normalizedServiceCPU = `MIN(100.0, s.cpu / COALESCE(1.0 * capacity.cores, 
 	THEN 1.0 * NULLIF(json_array_length(CAST(c.readings AS TEXT)), 0) END
 	FROM core_samples AS c WHERE c.ts = s.ts), ?))`
 
-func (h *history) queryServices(ctx context.Context, payload object, units []string, logicalCPUs int) (map[string][][]any, error) {
-	values := make(map[string][][]any, len(units))
+func (h *history) queryServices(ctx context.Context, payload object, units []string, logicalCPUs int) (map[string]json.RawMessage, error) {
+	values := make(map[string]json.RawMessage, len(units))
 	if len(units) == 0 {
 		return values, nil
 	}
@@ -365,13 +371,30 @@ func (h *history) queryServices(ctx context.Context, payload object, units []str
 		if err := result.Scan(&unit, &stamp, &readings[0], &readings[1], &readings[2], &readings[3]); err != nil {
 			return nil, err
 		}
-		row := []any{stamp, nil, nil, nil, nil}
-		for i, value := range readings {
+		buf := values[unit]
+		if len(buf) == 0 {
+			buf = append(make([]byte, 0, 256), '[')
+		} else {
+			buf = append(buf, ',')
+		}
+		buf = strconv.AppendInt(append(buf, '['), stamp, 10)
+		for _, value := range readings {
+			buf = append(buf, ',')
 			if value.Valid {
-				row[i+1] = value.Float64
+				buf, err = appendExportValue(buf, value.Float64)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				buf = append(buf, "null"...)
 			}
 		}
-		values[unit] = append(values[unit], row)
+		values[unit] = append(buf, ']')
+	}
+	for unit, buf := range values {
+		if len(buf) > 0 {
+			values[unit] = append(buf, ']')
+		}
 	}
 	return values, result.Err()
 }
