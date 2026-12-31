@@ -23,6 +23,7 @@ type reading struct {
 	cores          []*float64
 	serviceGroups  map[string]string
 	serviceSamples map[string]serviceSample
+	frequencyMHz   *float64
 }
 type taskID struct {
 	pid, tid int
@@ -443,12 +444,12 @@ func (s *sampler) sample(c settings) reading {
 		gpu, gram, gramTotal = gpuMetrics(s.gpuDevices)
 	}
 	serviceSamples := s.serviceMetrics(now, len(cores), gpuHistory && len(s.gpuDevices) > 0)
-	temp := temperature()
+	temp, mhz := temperature(), frequency()
 	metrics := map[string]*float64{"cpu": cpu, "temperature": temp, "ram": fp(fraction(total-available, total)),
 		"swap": fp(fraction(swap, m["SwapTotal"])), "disk": fp(fraction(used, used+free)), "download": down, "upload": up,
 		"gpu": gpu, "gram": gram}
 	body := object{"host": s.host, "os": s.release, "model": s.model, "arch": s.architecture, "time": now.Unix(),
-		"uptime": uint64(uptime), "cpu": cpu, "cores": cores, "mhz": frequency(), "load": load, "temperature": temp,
+		"uptime": uint64(uptime), "cpu": cpu, "cores": cores, "mhz": mhz, "load": load, "temperature": temp,
 		"voltage": s.voltage, "throttle": s.throttle, "limit": s.thermalLimit, "ram": metrics["ram"], "swap": metrics["swap"],
 		"swap_used": swap, "swap_total": m["SwapTotal"], "disk": metrics["disk"], "memory": object{"total": total, "used": total - available, "available": available, "cache": cache},
 		"storage": object{"total": fs.Blocks * size, "free": free, "used": used, "mount": c.Mount}, "network": network,
@@ -456,5 +457,5 @@ func (s *sampler) sample(c settings) reading {
 		"gpu": gpu, "gram": gram, "gram_total": gramTotal, "show_gpu": c.ShowGPU, "show_gram": c.ShowGRAM,
 		"top": rows, "threads": threadCount, "processes": count}
 	return reading{body: body, values: metrics, now: now, processList: processList, cores: cores,
-		serviceGroups: s.serviceGroups, serviceSamples: serviceSamples}
+		serviceGroups: s.serviceGroups, serviceSamples: serviceSamples, frequencyMHz: mhz}
 }

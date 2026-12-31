@@ -81,12 +81,25 @@ func lanHandler(ip, name, port string, subnet netip.Prefix, next http.Handler) h
 			return
 		}
 		host, requestPort, err := net.SplitHostPort(r.Host)
-		if err != nil && port == "80" {
-			host, requestPort = r.Host, "80"
+		if err != nil {
+			// A bare allowed host can use the listener's port. A malformed
+			// authority still fails the exact hostname or IPv4 check below.
+			host, requestPort = r.Host, port
 		}
 		host = strings.TrimSuffix(host, ".")
 		if requestPort != port || !(host == ip || name != "" && strings.EqualFold(host, name)) {
-			reject(w, http.StatusMisdirectedRequest)
+			scheme, canonicalHost := "http", ip
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			if name != "" {
+				canonicalHost = name
+			}
+			jsonResponse(w, http.StatusMisdirectedRequest, object{
+				"error":   http.StatusMisdirectedRequest,
+				"message": "Connect using the configured PiTakt address and port.",
+				"url":     scheme + "://" + net.JoinHostPort(canonicalHost, port) + "/monitor",
+			})
 			return
 		}
 		next.ServeHTTP(w, r)

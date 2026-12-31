@@ -63,18 +63,22 @@ def main():
         cfg.data["interval"] = 1
         cfg.data["top"] = 10
         alert_tests = []
+        webhook_tests = []
         if args.ntfy:
             notify_port, delivered = stack.enter_context(
-                local_ntfy(alert_tests=alert_tests)
+                local_ntfy(alert_tests=alert_tests, webhook_tests=webhook_tests)
             )
             cfg.data["ntfy"].update(
                 enabled=True, server=f"http://127.0.0.1:{notify_port}", topic="test"
             )
             if args.native_bin:
+                cfg.data["ntfy"]["automatic"] = True
                 for key, rule in cfg.data["rules"].items():
                     rule["enabled"] = key in ("cpu", "ram")
         if args.history:
-            cfg.data["history"].update(enabled=True, fields=["cpu", "ram"])
+            cfg.data["history"].update(
+                enabled=True, fields=["cpu", "ram", "temperature"]
+            )
             recorder = History(Path(tmp), cfg.data["history"])
             now = int(time.time())
             for offset, value in ((360, 20), (300, 65), (240, 40)):
@@ -82,6 +86,7 @@ def main():
                     "time": now - offset,
                     "cpu": value,
                     "ram": value + 5,
+                    "temperature": value + 10,
                 }
                 recorder.sample(data, 360 - offset)
             assert recorder.flush(now)
@@ -93,6 +98,20 @@ def main():
                     db.execute(
                         "INSERT INTO core_samples VALUES (?, ?)",
                         (now - 300, b"[6, 14, 33, 95]"),
+                    )
+                    db.execute(
+                        "CREATE TABLE cpu_frequency (ts INTEGER PRIMARY KEY, mhz REAL NOT NULL)"
+                    )
+                    db.executemany(
+                        "INSERT INTO cpu_frequency VALUES (?,?)",
+                        [(now - 360, 1800), (now - 300, 1500)],
+                    )
+                    db.execute(
+                        "CREATE TABLE throttle_events (ts INTEGER PRIMARY KEY, active INTEGER)"
+                    )
+                    db.executemany(
+                        "INSERT INTO throttle_events VALUES (?,?)",
+                        [(now - 350, 1), (now - 260, 0)],
                     )
         save(cfg.file, dict(cfg.data, port=port))
         url = f"http://127.0.0.1:{port}/"
@@ -143,8 +162,37 @@ def main():
                         time.sleep(0.1)
                 if not args.quick:
                     print("Idle:", measure(process.pid), flush=True)
+                if args.native_bin:
+
+                    def monitor_zero_rates(route):
+                        response = route.fetch()
+                        if not response.ok:
+                            route.fulfill(response=response)
+                            return
+                        payload = response.json()
+                        payload["data"].update(
+                            download=0,
+                            upload=0,
+                            disk=25,
+                            storage={
+                                "free": 3 << 30,
+                                "used": 1 << 30,
+                                "total": 4 << 30,
+                                "mount": "/",
+                            },
+                        )
+                        route.fulfill(response=response, json=payload)
+
+                    page.route("**/api/live", monitor_zero_rates)
                 page.goto(url)
                 expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+                expect(page.locator("#login")).to_have_attribute("method", "post")
+                expect(page.locator("#login-username")).to_have_attribute(
+                    "autocomplete", "username"
+                )
+                expect(page.locator("#login-password")).to_have_attribute(
+                    "autocomplete", "current-password"
+                )
                 page.get_by_label("Username", exact=True).fill("operator")
                 page.get_by_label("Password", exact=True).fill("example-smoke-password")
                 page.get_by_role("button", name="Sign in").click()
@@ -152,6 +200,19 @@ def main():
                     page.get_by_role("heading", name="System overview")
                 ).to_be_visible()
                 expect(page.locator("#status")).to_contain_text("Updated")
+                if args.native_bin:
+                    storage = page.locator('.metric[data-metric="disk"]')
+                    expect(storage.locator(".metric-toggle .meta")).to_have_text(
+                        "1.0 GiB used · 3.0 GiB free of 4.0 GiB"
+                    )
+                    expect(storage.locator("progress")).to_have_attribute("value", "25")
+                    rates = page.locator('.metric[data-metric="network"] .value')
+                    expect(rates).to_have_text("↓ 0 B/s ↑ 0 B/s")
+                    expect(
+                        page.locator(
+                            '.metric[data-metric="network"] .metric-toggle .meta'
+                        )
+                    ).to_have_text("↓ Download · ↑ Upload")
                 expect(page).to_have_title(re.compile(r"^PiTakt - Monitor - .+"))
                 expect(page.locator("#details .icon.package")).to_be_visible()
                 assert page.request.get(url + "assets/pitakt-icon.png").ok
@@ -184,8 +245,21 @@ def main():
                         expect(
                             page.locator('.metric[data-metric="cpu"] .value')
                         ).to_have_text(re.compile(r"\d+(?:\.\d+)?%"))
+                        cpu_badge = page.locator('.threshold-badge[data-rule="cpu"]')
+                        expect(cpu_badge).to_have_text("90%")
+                        expect(cpu_badge).to_have_attribute("data-delivery", "on")
+                        expect(cpu_badge.locator(".icon.alerts")).to_be_visible()
                     page.get_by_role("link", name="Alerts", exact=True).click()
                     if args.native_bin:
+                        for store in ("google", "apple"):
+                            code = page.locator(f"#store-{store} img")
+                            expect(code).to_be_visible()
+                            assert (
+                                code.evaluate(
+                                    "(image) => image.decode().then(() => image.naturalWidth)"
+                                )
+                                > 100
+                            )
                         expect(page.get_by_label("Topic")).to_have_value("test")
                         page.get_by_label("Default priority").select_option("4")
                         page.get_by_role("button", name="Save connection").click()
@@ -204,6 +278,46 @@ def main():
                                 rf"\[TEST\] PiTakt: {label} utilization alert\. Current value: \d+\.\d%\.",
                                 message.decode(),
                             ), message.decode()
+                        page.get_by_role("tab", name="Custom API").click()
+                        webhook_form = page.locator("#webhook-settings")
+                        webhook_form.get_by_label("Enable custom API").check()
+                        webhook_form.get_by_label("Endpoint URL").fill(
+                            f"http://127.0.0.1:{notify_port}/webhook"
+                        )
+                        webhook_form.get_by_label("HTTP method").select_option("PUT")
+                        webhook_form.get_by_role(
+                            "button", name="Save connection"
+                        ).click()
+                        expect(page.locator("#webhook-config-status")).to_have_text(
+                            "Custom API connection saved."
+                        )
+                        page.get_by_role(
+                            "button", name="Send test notification"
+                        ).click()
+                        expect(page.locator("#webhook-status")).to_have_text(
+                            "Test notification sent."
+                        )
+                        assert (
+                            len(webhook_tests) == 1 and webhook_tests[0]["test"] is True
+                        )
+                        page.get_by_role("tab", name="ntfy").click()
+                        expect(page.get_by_label("Enable ntfy")).to_be_checked()
+                        page.get_by_label("Enable ntfy").uncheck()
+                        page.get_by_role("button", name="Save connection").click()
+                        expect(page.locator("#ntfy-config-status")).to_contain_text(
+                            "ntfy disabled."
+                        )
+                        page.get_by_role("tab", name="Custom API").click()
+                        expect(
+                            webhook_form.get_by_label("Enable custom API")
+                        ).to_be_checked()
+                        webhook_form.get_by_label("Enable custom API").uncheck()
+                        webhook_form.get_by_role(
+                            "button", name="Save connection"
+                        ).click()
+                        expect(page.locator("#webhook-config-status")).to_have_text(
+                            "Custom API disabled."
+                        )
                     else:
                         page.get_by_role(
                             "button", name="Send test notification"
@@ -213,6 +327,8 @@ def main():
                             "Test notification sent.", timeout=12_000
                         )
                     page.get_by_role("link", name="Monitor", exact=True).click()
+                    if args.native_bin:
+                        expect(cpu_badge).to_have_attribute("data-delivery", "off")
                 expect(
                     page.get_by_role("heading", name="Top processes")
                 ).to_be_visible()
@@ -234,6 +350,8 @@ def main():
                 expect(
                     page.get_by_role("img", name="CPU chart", exact=True)
                 ).to_be_visible(timeout=5000)
+                if args.ntfy and args.native_bin:
+                    expect(cpu_badge).to_be_visible()
                 expect(
                     page.get_by_role("img", name="Memory chart", exact=True)
                 ).to_be_visible()
@@ -268,6 +386,9 @@ def main():
 
                     def process_fixture(route):
                         response = route.fetch()
+                        if not response.ok:
+                            route.fulfill(response=response)
+                            return
                         data = response.json()
                         if data.get("rows"):
                             entry = data["rows"][0]
@@ -282,6 +403,9 @@ def main():
 
                     def lookup_fixture(route):
                         response = route.fetch(url=url + "api/settings")
+                        if not response.ok:
+                            route.fulfill(response=response)
+                            return
                         saved = response.json()["settings"]["services"] or []
                         route.fulfill(
                             json={"unit": service, "watched": service in saved}
@@ -293,6 +417,25 @@ def main():
                     expect(page.locator("#process-total")).to_contain_text("processes")
                     assert 0 < page.locator("#process-list tr").count() <= 25
                     expect(page.locator("#service-choice")).to_have_count(0)
+                    desktop = page.viewport_size
+                    for viewport in (desktop, {"width": 360, "height": 640}):
+                        page.set_viewport_size(viewport)
+                        scroller = page.locator("#process-table-scroll")
+                        header = scroller.locator("th").first
+                        footer = page.locator("#view-processes footer")
+                        scroller.evaluate("(region) => { region.scrollTop = 0; }")
+                        initial_y = header.bounding_box()["y"]
+                        assert (
+                            scroller.evaluate(
+                                "(region) => { region.scrollTop = region.scrollHeight; return region.scrollTop; }"
+                            )
+                            > 0
+                        )
+                        assert header.bounding_box()["y"] == initial_y
+                        expect(footer).to_be_in_viewport(ratio=1)
+                        assert page.evaluate("document.scrollingElement.scrollTop") == 0
+                        scroller.evaluate("(region) => { region.scrollTop = 0; }")
+                    page.set_viewport_size(desktop)
                     long_name = page.locator("#process-list .process-name").first
                     long_name.click()
                     expect(page.get_by_role("tooltip")).to_contain_text(
@@ -301,12 +444,17 @@ def main():
                     page.keyboard.press("Escape")
                     expect(page.get_by_role("tooltip")).to_be_hidden()
                     watch = page.locator("#process-list .watch-process").first
+                    expect(watch).to_have_text("")
+                    expect(watch.locator(".icon.glasses")).to_be_visible()
+                    expect(watch).to_have_accessible_name(re.compile(r"^Watch "))
                     expect(watch).to_have_attribute("aria-pressed", "false")
                     watch.click()
                     expect(page.locator("#watch-status")).to_contain_text(
                         "Watching process-smoke.service"
                     )
                     expect(watch).to_have_attribute("aria-pressed", "true")
+                    expect(watch).to_have_accessible_name(re.compile(r"^Unwatch "))
+                    expect(watch.locator(".icon.glasses")).to_be_visible()
                     watch.click()
                     expect(page.locator("#watch-status")).to_contain_text(
                         "Stopped watching process-smoke.service"
@@ -364,11 +512,16 @@ def main():
                     expect(page.locator("#alerts-status")).to_have_text(
                         "Alert rules saved."
                     )
-                core_fixture_route = "**/api/history?range=1h&cores=1&services=1"
+                core_fixture_route = (
+                    "**/api/history?range=1h&cores=1&services=1&performance=1"
+                )
                 if args.history and args.native_bin:
 
                     def core_fixture(route):
                         response = route.fetch()
+                        if not response.ok:
+                            route.fulfill(response=response)
+                            return
                         data = response.json()
                         data["cores"] = [
                             row for row in data["cores"] if row[0] == now - 300
@@ -388,6 +541,7 @@ def main():
                             "img", name="CPU history over 1 hour", exact=True
                         )
                     ).to_be_visible()
+                    expect(page.locator(".history-footer")).to_be_in_viewport(ratio=1)
                     cpu_history = page.locator(".history-card[data-metric=cpu]")
                     expect(cpu_history.locator("h3 .icon.cpu")).to_be_visible()
                     expect(cpu_history).to_contain_text("Min 20.0%")
@@ -395,6 +549,28 @@ def main():
                         "data-test-axis-max", "80.0%"
                     )
                     if args.native_bin:
+                        performance = page.locator("#performance-history")
+                        clock = performance.get_by_role(
+                            "img", name=re.compile(r"^(ARM|CPU) clock over 1 hour$")
+                        )
+                        temperature = performance.get_by_role(
+                            "img", name="CPU temperature over 1 hour"
+                        )
+                        expect(clock).to_be_visible()
+                        expect(temperature).to_be_visible()
+                        assert (
+                            clock.bounding_box()["x"] < temperature.bounding_box()["x"]
+                        )
+                        assert (
+                            clock.bounding_box()["y"] == temperature.bounding_box()["y"]
+                        )
+                        expect(
+                            performance.locator("#performance-legend")
+                        ).to_contain_text("Throttling active")
+                        performance.get_by_text("Observed throttling intervals").click()
+                        expect(
+                            performance.locator("#performance-event-list li")
+                        ).to_have_count(1)
                         section = page.locator(
                             "#service-history-charts .service-history-card"
                         )
@@ -510,8 +686,14 @@ def main():
                         page.get_by_role("img", name="Memory history over 30 days")
                     ).to_be_visible()
                     charts = page.locator(".history-scroll")
+                    footer = page.locator(".history-footer")
+                    expect(footer).to_be_in_viewport(ratio=1)
+                    original_footer_y = footer.bounding_box()["y"]
                     charts.evaluate("(element) => { element.scrollTop = 500; }")
                     assert charts.evaluate("(element) => element.scrollTop") > 0
+                    expect(footer).to_be_in_viewport(ratio=1)
+                    assert footer.bounding_box()["y"] == original_footer_y
+                    assert page.evaluate("document.scrollingElement.scrollTop") == 0
                     expect(page.locator("#history-range")).to_be_in_viewport()
                 page.get_by_role("button", name="Open navigation").click()
                 page.get_by_role("link", name="Monitor", exact=True).click()

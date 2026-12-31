@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLANInitCreatesVerifiedCertificateAndPublicDownload(t *testing.T) {
@@ -92,7 +93,7 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 		t.Fatalf("HTTPS login returned %d", response.Code)
 	}
 	cookie := response.Result().Cookies()[0]
-	if cookie.MaxAge != int(rememberLifetime.Seconds()) || !cookie.Secure || !cookie.HttpOnly {
+	if cookie.MaxAge != rememberCookieMaxAge || !cookie.Secure || !cookie.HttpOnly {
 		t.Fatal("persistent cookie does not have the requested lifetime and security properties")
 	}
 	if cookie.Name != "__Host-"+cookieName+"-"+auth.InstallationID {
@@ -102,11 +103,39 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 	if err != nil || bytes.Contains(stored, []byte(cookie.Value)) {
 		t.Fatal("the session was not saved as a digest")
 	}
+	var persisted rememberedSessions
+	if err := json.Unmarshal(stored, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	key := digest(cookie.Value)
+	entry, ok := persisted.Sessions[key]
+	if !ok || !entry.Expiry.IsZero() || entry.Issued.IsZero() {
+		t.Fatal("remembered session has an expiration or missing issuance time")
+	}
+	entry.Issued = time.Now().AddDate(-3, 0, 0)
+	persisted.Sessions[key] = entry
+	if err := savePrivateJSON(filepath.Join(dir, rememberedFile), persisted); err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 	request.TLS = &tls.ConnectionState{}
 	request.AddCookie(cookie)
-	if !newApp().authorize(httptest.NewRecorder(), request) {
+	restarted := newApp()
+	if !restarted.authorize(httptest.NewRecorder(), request) {
 		t.Fatal("restart did not restore the HTTPS session")
+	}
+	request.URL.Path = "/api/live"
+	firstLive := httptest.NewRecorder()
+	if !restarted.authorize(firstLive, request) {
+		t.Fatal("remembered session could not open live data")
+	}
+	renewed := firstLive.Result().Cookies()
+	if len(renewed) != 1 || renewed[0].Value != cookie.Value || renewed[0].MaxAge != rememberCookieMaxAge {
+		t.Fatal("live request did not renew the browser cookie")
+	}
+	secondLive := httptest.NewRecorder()
+	if !restarted.authorize(secondLive, request) || len(secondLive.Result().Cookies()) != 0 {
+		t.Fatal("the cookie was renewed again before the renewal interval")
 	}
 	fresh := newApp()
 	fresh.cookieScope = "-11111111111111111111111111111111"
@@ -124,6 +153,34 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 	response = send(newApp(), "/api/login", login, true, nil)
 	if response.Code != 200 || response.Result().Cookies()[0].MaxAge != 0 {
 		t.Fatal("unchecked sign-in did not issue a browser-session cookie")
+	}
+}
+
+func TestLegacyRememberedExpiryUpgrade(t *testing.T) {
+	app := &application{dir: t.TempDir(), sessions: make(map[string]session)}
+	now := time.Now()
+	active, expired := digest("active"), digest("expired")
+	path := filepath.Join(app.dir, rememberedFile)
+	err := savePrivateJSON(path, rememberedSessions{Account: app.rememberedAccount(), Sessions: map[string]rememberedSession{
+		active: {Expiry: now.Add(time.Hour), TLS: true}, expired: {Expiry: now.Add(-time.Hour), TLS: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.loadRemembered()
+	if got, ok := app.sessions[active]; !ok || !got.expiry.IsZero() || len(app.sessions) != 1 {
+		t.Fatal("expected only the active legacy session to migrate")
+	}
+	var persisted rememberedSessions
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if entry, ok := persisted.Sessions[active]; !ok || !entry.Expiry.IsZero() || len(persisted.Sessions) != 1 {
+		t.Fatal("migrated session was not saved without expiry")
 	}
 }
 

@@ -1,15 +1,37 @@
 # ntfy alerts
 
-Open **Alerts** in the native dashboard, enable ntfy, enter your server and a
+Open **Alerts → ntfy** in the native dashboard, enable ntfy, enter your server and a
 topic you control, and save the connection. For authenticated topics, enter an
 access token. Leave the token field blank to keep it on later edits. PiTakt
 keeps it in the private profile and sends it only over HTTPS. A development
 receiver can use unauthenticated HTTP on literal loopback addresses.
+The ntfy tab links to the official Android and iOS apps. The desktop layout
+also shows QR codes for both stores, generated and bundled with PiTakt.
 
 **Send test notification** checks basic delivery. **Test enabled alerts** sends
 one marked test per saved, enabled rule. Each test uses the real alarm text
 with the latest value and waits three seconds before the next submission.
 The count reports what ntfy accepted.
+
+## Send to a custom API
+
+Open **Alerts → Custom API**. Enable the destination and enter an endpoint
+URL, choose POST or PUT, and optionally set retries and a Bearer token.
+Both destinations can be enabled at the same time. They apply the same
+saved alert rules and have separate queues and test results.
+
+PiTakt sends `application/json` with `source`, `host`, `rule`, `state`,
+`test`, `value`, `threshold`, `unit`, `message` and `timestamp`. The
+timestamp is in UTC. The state is `triggered` or `recovered` for rule
+events and `test` for a basic test. A test of an enabled rule has
+`test: true` and includes its latest reading. Unavailable readings and
+thresholds for basic tests are JSON null. Values are percentages,
+degrees Celsius or numeric firmware flags, as specified by `unit`.
+
+The endpoint should return a 2xx status to acknowledge delivery. PiTakt
+does not follow redirects. HTTPS is required for Bearer tokens. HTTP can
+be used without a token on private IP or loopback endpoints. Changing the
+URL clears the saved token unless you enter a replacement.
 
 ## Android Push and rapid tests
 

@@ -20,9 +20,12 @@ if (!(current in modules)) current = "monitor";
 let sample, liveInterval = 5, epoch = 0, polling = false, liveTimer;
 let archive, archiveRange, archiveDue = 0, archiveID = 0, archiveRetry;
 let processPage = 1, processID = 0, processDue = 0, searchTimer;
-let config, sendingTest = false, chartFrame;
+let config, chartFrame;
+const sendingTests = new Set();
+const deliveryNames = {ntfy:"ntfy",webhook:"the custom API"};
 let serviceBusy = false;
 let extrema, extremaDue = 0;
+let performancePlots;
 
 function node(tag, value, className) {
   const item = document.createElement(tag);
@@ -76,9 +79,11 @@ function loginView() {
   byId("signin").hidden = false;
   byId("remember-login").hidden = true;
   loadLoginOptions();
-  byId("ntfy-feedback").textContent = "";
-  byId("ntfy-settings").reset();
-  byId("ntfy-fields").disabled=true;
+  for (const provider of Object.keys(deliveryNames)) {
+    byId(provider+"-feedback").textContent="";
+    byId(provider+"-settings").reset();
+    byId(provider+"-fields").disabled=true;
+  }
   byId("watch-status").textContent = "";
   document.title = "PiTakt - Sign in";
 }
@@ -128,7 +133,10 @@ function showView(view) {
   archiveDue = processDue = 0;
   if (byId("dashboard").hidden) return;
   if (current === "settings" || current === "alerts") loadSettings();
-  if (current === "alerts") loadNtfySettings();
+  if (current === "alerts") {
+    loadDeliverySettings("ntfy");
+    loadDeliverySettings("webhook");
+  }
   if (current === "processes") loadProcesses();
   scheduleHistory();
   queueCharts();
@@ -166,6 +174,7 @@ const pct = (value) => Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
 const speed = (value) => Number.isFinite(value) ? units(value) + "/s" : "—";
 const degrees = (value) => Number.isFinite(value) ? value.toFixed(1) + " °C" : "—";
 const fmt = (key, value) => key === "temperature" ? degrees(value) :
+  key === "frequency" ? Math.round(value) + " MHz" :
   ["gram","service-ram"].includes(key) ? units(value) :
   ["network","upload","download"].includes(key) ? speed(value) : pct(value);
 
@@ -265,16 +274,27 @@ async function loadExtrema() {
   }
 }
 
+function thresholdBadge(key,label,suffix) {
+  const threshold=sample.alert_thresholds?.[key];
+  if (!Number.isFinite(threshold)) return null;
+  const value=suffix===undefined?(threshold===1?"On":"Off"):threshold+suffix;
+  const badge=node("span",undefined,"threshold-badge");
+  badge.dataset.delivery=sample.alert_delivery?"on":"off";
+  badge.dataset.rule=key;
+  badge.title=label+": "+value+(sample.alert_delivery?"":" · Notifications off");
+  badge.setAttribute("role","img");
+  badge.setAttribute("aria-label",badge.title);
+  badge.append(icon("alerts"),node("span",value));
+  return badge;
+}
+
 function metricValue(key,value,detail) {
   const card = cards.get(key);
   card.value.textContent = value;
   card.detail.textContent = detail;
-  const thresholds = sample.alert_thresholds || {};
-  const ruleLabel = (label,reading) => node("span",label+" "+fmt(key,reading));
-  const rules = [];
-  if (Number.isFinite(thresholds[key])) rules.push(ruleLabel("Alert",thresholds[key]));
-  if (key === "temperature" && Number.isFinite(thresholds.critical)) rules.push(ruleLabel("Critical",thresholds.critical));
-  card.limits.replaceChildren(...rules);
+  const rules=[thresholdBadge(key,key==="temperature"?"Warning threshold":"Alert threshold",key==="temperature"?" °C":"%")];
+  if (key==="temperature") rules.push(thresholdBadge("critical","Critical threshold"," °C"));
+  card.limits.replaceChildren(...rules.filter(Boolean));
   if (card.meter) {
     const reading = sample[key];
     card.meter.value = Number.isFinite(reading) ? reading : 0;
@@ -340,6 +360,7 @@ document.addEventListener("scroll",()=>{byId("process-name-tooltip").hidden=true
 function taskRows(target,rows,top=false) {
   target.replaceChildren(...rows.map((entry) => {
     const row = node("tr");
+    if (!top) row.dataset.process = entry.pid+":"+entry.started;
     const name=node("td");
     name.append(processName(entry.name));
     row.append(node("td",entry.pid),name,node("td",pct(entry.cpu)),
@@ -348,10 +369,13 @@ function taskRows(target,rows,top=false) {
       const cell = node("td");
       if (entry.started) {
         const watching=!!entry.watched;
-        const watch = node("button",watching?"Watching":"Watch","watch-process");
+        const watch = node("button",undefined,"watch-process");
         watch.type = "button";
+        const label=(watching?"Unwatch ":"Watch ")+serviceLabel(entry.watched||entry.service||entry.name)+" ("+entry.pid+")";
         watch.setAttribute("aria-pressed",String(watching));
-        watch.setAttribute("aria-label",(watching?"Unwatch ":"Watch ")+serviceLabel(entry.watched||entry.service||entry.name)+" ("+entry.pid+")");
+        watch.setAttribute("aria-label",label);
+        watch.title=label;
+        watch.append(icon("glasses"));
         watch.addEventListener("click",()=>watchProcess(entry,watch));
         cell.append(watch);
       }
@@ -404,12 +428,16 @@ function renderDetails() {
     ["Hardware",sample.model+" · "+sample.arch],["Uptime",duration],
     ["Available RAM",units(sample.memory.available)],["Cached RAM",units(sample.memory.cache)],
     ["Processes / threads",sample.processes+" / "+sample.threads],
-    ["Undervoltage",firmwareFlag(sample.voltage)],["Throttling",firmwareFlag(sample.throttle)],
+    ["Undervoltage",firmwareFlag(sample.voltage),"voltage"],["Throttling",firmwareFlag(sample.throttle),"throttle"],
     ["Soft thermal limit",firmwareFlag(sample.limit)],["Package updates",updateReading(sample.package_updates)],
   ];
-  byId("details").replaceChildren(...rows.map(([key,value]) => {
+  byId("details").replaceChildren(...rows.map(([key,value,alert]) => {
     const row=node("div"), reading=node("dd");
     reading.append(value);
+    if (alert) {
+      const badge=thresholdBadge(alert,key+" alert threshold");
+      if (badge) reading.append(badge);
+    }
     const term=node("dt",key);
     if (key === "Package updates") {
       term.className="detail-label";
@@ -471,9 +499,12 @@ function render(data) {
   metricValue("cpu",pct(data.cpu),data.mhz ? data.mhz+" MHz" : "Frequency unavailable");
   metricValue("temperature",degrees(data.temperature),"CPU sensor");
   metricValue("ram",pct(data.ram),units(data.memory.used)+" of "+units(data.memory.total));
-  metricValue("disk",pct(data.disk),units(data.storage.free)+" free on "+data.storage.mount);
+  const storage=data.storage;
+  metricValue("disk",pct(data.disk),storage.total>0?
+    units(storage.used)+" used · "+units(storage.free)+" free of "+units(storage.total):
+    "Storage capacity unavailable");
   metricValue("swap",data.swap_total ? pct(data.swap) : "Disabled",units(data.swap_used)+" used");
-  metricValue("network",speed(data.download),"↓ Download · ↑ "+speed(data.upload));
+  metricValue("network","↓ "+speed(data.download)+"\n↑ "+speed(data.upload),"↓ Download · ↑ Upload");
   cards.get("gpu").panel.hidden=!data.show_gpu;
   cards.get("gram").panel.hidden=!data.show_gram;
   metricValue("gpu",pct(data.gpu),data.gpu==null?"GPU reading unavailable":"GPU utilization");
@@ -582,18 +613,21 @@ function updateReadout(canvas) {
 
 function chartScale(key,min,max) {
   const temperature=key==="temperature";
+  const frequency=key==="frequency";
   const bytes=["network","upload","download","gram","service-ram"].includes(key);
-  const spread=temperature ? Math.max(2,max-min+.8) : Math.max(bytes?2:.2,max*1.05);
+  const margin=frequency?Math.max(10,(max-min)*.05):.4;
+  const offset=temperature||frequency;
+  const spread=offset ? Math.max(temperature?2:50,max-min+2*margin) : Math.max(bytes?2:.2,max*1.05);
   const target=spread/2;
   const magnitude=10**Math.floor(Math.log10(target));
   const step=magnitude*[1,2,2.5,4,5,8,10].find((multiple)=>multiple>=target/magnitude);
-  const low=temperature ? Math.floor((min-.4)/step)*step : 0;
-  const high=temperature ? Math.ceil((max+.4)/step)*step :
+  const low=offset ? Math.floor((min-margin)/step)*step : 0;
+  const high=offset ? Math.ceil((max+margin)/step)*step :
     bytes ? step*2 : Math.min(100,step*2);
   return {low,high};
 }
 
-function paint(canvas,key,series,timing,min,max) {
+function paint(canvas,key,series,timing,min,max,throttle=[]) {
   const w=canvas.clientWidth,h=canvas.clientHeight,density=Math.min(devicePixelRatio||1,2);
   if (!w || !h) return;
   canvas.width=Math.round(w*density);
@@ -606,7 +640,8 @@ function paint(canvas,key,series,timing,min,max) {
   const left=w<270?49:66,right=w-10,top=12,bottom=h-27;
   if (right<=left || bottom<=top) return;
   const {low,high}=chartScale(key,min,max);
-  const xy=(point)=>[left+(right-left)*(point[0]-timing.start)/Math.max(1,timing.end-timing.start),
+  const xAt=(time)=>left+(right-left)*(time-timing.start)/Math.max(1,timing.end-timing.start);
+  const xy=(point)=>[xAt(point[0]),
     bottom-(bottom-top)*(point[1]-low)/(high-low)];
   ctx.font="11px system-ui, sans-serif";
   ctx.fillStyle=ink("--muted");
@@ -624,6 +659,21 @@ function paint(canvas,key,series,timing,min,max) {
   ctx.fillText(clock.format(timing.end*1000),right,h-7);
   ctx.save();
   ctx.beginPath();ctx.rect(left-2,top-3,right-left+4,bottom-top+6);ctx.clip();
+  ctx.fillStyle=ink("--warn-bg");
+  ctx.strokeStyle=ink("--gold");
+  ctx.lineWidth=1;
+  ctx.setLineDash([3,3]);
+  for (const interval of throttle) {
+    const from=xAt(Math.max(timing.start,interval.start));
+    const to=xAt(interval.end);
+    ctx.fillRect(from,top,Math.max(1,to-from),bottom-top);
+    for (const time of [interval.start,interval.stopped?interval.end:null]) {
+      if (time==null||time<timing.start||time>timing.end) continue;
+      const x=xAt(time);
+      ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
   const colors=["--accent","--teal","--gold","--plum"];
   const points=[];
   series.forEach((line,i) => {
@@ -674,7 +724,7 @@ function emptyChartNote(mode) {
     archive ? "No recorded values for this metric and range." : "Loading history…";
 }
 
-function showChart(canvas,note,legend,key,mode,series=chartSeries(key,mode),includeTiming=true) {
+function showChart(canvas,note,legend,key,mode,series=chartSeries(key,mode),includeTiming=true,throttle=[]) {
   const scope=chartContext(mode);
   let low=Infinity, high=-Infinity, latest;
   if (scope) for (const [index,line] of series.entries()) {
@@ -697,7 +747,61 @@ function showChart(canvas,note,legend,key,mode,series=chartSeries(key,mode),incl
   const timing=includeTiming ? (mode==="live"?"Live · "+liveInterval+" s":lastRecorded())+" · " : "";
   note.textContent=timing+"Min "+fmt(key,low)+" · Max "+fmt(key,high)+
     (latest==null ? "" : " · Latest "+fmt(key,latest));
-  paint(canvas,key,series,scope,low,high);
+  paint(canvas,key,series,scope,low,high,throttle);
+}
+
+function throttleIntervals(events, scope) {
+  const intervals=[];
+  let start=null;
+  for (const [time, active] of events) {
+    if (active===true) {
+      start??=time;
+    } else if (start!==null) {
+      if (time>=scope.start) intervals.push({start,end:time,stopped:active===false});
+      start=null;
+    }
+  }
+  if (start!==null) intervals.push({start,end:scope.end,ongoing:true});
+  return intervals;
+}
+
+function drawPerformance(mode,range) {
+  const section=byId("performance-history");
+  const data=archive?.performance, scope=chartContext(mode);
+  section.hidden=!data||!scope;
+  if (section.hidden) return;
+  if (!performancePlots) {
+    const clockLabel=/^(arm|aarch)/i.test(sample?.arch||"")?"ARM clock":"CPU clock";
+    performancePlots=[["frequency",clockLabel,"cpu"],["temperature","CPU temperature","temperature"]].map(([key,label,kind])=>{
+      const panel=node("section",undefined,"core-chart"), title=node("h4",label), note=node("p","","meta");
+      title.prepend(icon(kind));
+      const plot=chartPlot(label);
+      panel.append(title,note,plot.area);
+      byId("performance-plots").append(panel);
+      return {key,label,note,canvas:plot.canvas};
+    });
+  }
+  const intervals=throttleIntervals(data.throttle,scope);
+  for (const {key,label,note,canvas} of performancePlots) {
+    const series=key==="frequency"?[{label,points:data.frequency}]:chartSeries(key,mode);
+    canvas.setAttribute("aria-label",label+" over "+range);
+    showChart(canvas,note,null,key,mode,series,false,intervals);
+  }
+  const legend=byId("performance-legend");
+  if (intervals.length) {
+    legend.replaceChildren(node("span","Throttling active","legend-item legend-2"),
+      " · Dashed lines mark observed start and stop.");
+  } else {
+    legend.textContent=data.throttle.some(([,active])=>active===false)?
+      "No throttling observed in this range.":"No throttling observations in this range.";
+  }
+  if (data.limited) legend.append(" Only the most recent observations are shown.");
+  byId("performance-events").hidden=!intervals.length;
+  byId("performance-event-list").replaceChildren(...intervals.slice(-8).reverse().map(({start,end,stopped,ongoing})=>{
+    const from=start<scope.start?"Already active at the start":new Date(start*1000).toLocaleString();
+    const until=stopped?new Date(end*1000).toLocaleString():ongoing?"active at last observation":"observation ended";
+    return node("li",from+" → "+until);
+  }));
 }
 
 function drawHistory() {
@@ -722,8 +826,11 @@ function drawHistory() {
   }
   const control=byId("history-range");
   const range=control.selectedOptions[0].textContent;
-  byId("history-status").textContent=archive?.enabled===false ? "SQLite recording is off." :
+  drawPerformance(control.value,range);
+  const status=byId("history-status");
+  const message=archive?.enabled===false ? "SQLite recording is off." :
     archive?.unavailable ? "History is temporarily unavailable." : archive ? lastRecorded() : "Loading history…";
+  if (status.textContent!==message) status.textContent=message;
   for (const [key,item] of historyCards) {
     if (key==="cores") showCores(item.charts,item.note,control.value,"history over "+range);
     else {
@@ -814,7 +921,7 @@ async function scheduleHistory(force=false) {
   try {
     const cores=current==="history"||opened.has("cores");
     const response=await request("history?range="+encodeURIComponent(range)+(cores?"&cores=1":"")+
-      (current==="history"?"&services=1":""));
+      (current==="history"?"&services=1&performance=1":""));
     if (generation!==epoch||id!==archiveID||range!==wantedArchive()) return;
     if (response.status===401) {loginView();return;}
     if (response.status===429) {
@@ -834,7 +941,7 @@ async function scheduleHistory(force=false) {
   queueCharts();
 }
 
-async function loadProcesses() {
+async function loadProcesses(resetScroll=false) {
   if (current!=="processes"||document.hidden) return;
   const generation=epoch,id=++processID;
   processDue=Date.now()+Math.max(5000,liveInterval*1000);
@@ -847,8 +954,17 @@ async function loadProcesses() {
     const result=await response.json();
     if (generation!==epoch||id!==processID||current!=="processes") return;
     const pages=Math.max(1,Math.ceil(result.total/result.page_size));
-    if (processPage>pages) {processPage=pages;loadProcesses();return;}
-    taskRows(byId("process-list"),result.rows);
+    if (processPage>pages) {processPage=pages;loadProcesses(true);return;}
+    const table=byId("process-table-scroll"), list=byId("process-list");
+    const top=resetScroll?0:table.scrollTop;
+    const active=document.activeElement;
+    const focusedRow=list.contains(active)&&active.closest("tr");
+    taskRows(list,result.rows);
+    if (focusedRow&&!resetScroll) {
+      const target=list.querySelector('tr[data-process="'+CSS.escape(focusedRow.dataset.process)+'"]');
+      target?.querySelector(active.classList.contains("watch-process")?".watch-process":".process-name")?.focus({preventScroll:true});
+    }
+    table.scrollTop=top;
     byId("process-total").textContent=result.enabled ? result.total+" processes"+(result.limited?" · limited sample":"") : "Process monitoring is off.";
     byId("process-page").textContent=processPage+" / "+pages;
     byId("prev-page").disabled=processPage<=1;
@@ -858,7 +974,7 @@ async function loadProcesses() {
   }
 }
 
-function resetProcesses() {processPage=1;loadProcesses();}
+function resetProcesses() {processPage=1;loadProcesses(true);}
 
 async function watchProcess(entry,button) {
   if (serviceBusy) return;
@@ -898,8 +1014,8 @@ async function watchProcess(entry,button) {
   }
 }
 
-byId("prev-page").addEventListener("click",()=>{processPage=Math.max(1,processPage-1);loadProcesses();});
-byId("next-page").addEventListener("click",()=>{processPage++;loadProcesses();});
+byId("prev-page").addEventListener("click",()=>{processPage=Math.max(1,processPage-1);loadProcesses(true);});
+byId("next-page").addEventListener("click",()=>{processPage++;loadProcesses(true);});
 byId("process-sort").addEventListener("change",resetProcesses);
 byId("process-search").addEventListener("input",()=>{
   clearTimeout(searchTimer);
@@ -1021,94 +1137,109 @@ async function saveSettings(event,isAlert) {
   } finally {button.disabled=false;}
 }
 
-function populateNtfySettings({connection,has_token}) {
-  const form=byId("ntfy-settings");
+function selectDelivery(provider,focus=false) {
+  for (const key of Object.keys(deliveryNames)) {
+    const active=key===provider, tab=byId(key+"-tab");
+    tab.setAttribute("aria-selected",String(active));
+    tab.tabIndex=active?0:-1;
+    byId(key+"-destination").hidden=!active;
+    if (active&&focus) tab.focus();
+  }
+}
+
+function populateDeliverySettings(provider,{connection,has_token}) {
+  const form=byId(provider+"-settings");
   for (const [key,value] of Object.entries(connection)) setField(form,key,value);
   setField(form,"token","");
   setField(form,"clear_token",false);
   form.elements.clear_token.disabled=!has_token;
-  byId("ntfy-token-status").textContent=has_token ?
-    "Token saved. Leave the field blank to keep it." : "Optional for topics that allow anonymous publishing.";
-  if (!connection.enabled) renderNotification("disabled");
-  else if (byId("ntfy-panel").hidden) renderNotification("idle");
+  byId(provider+"-token-status").textContent=has_token ?
+    (provider==="ntfy"?"Token saved. Leave the field blank to keep it.":"Token saved. Enter it again if you change the endpoint URL.") :
+    (provider==="ntfy"?"Optional for topics that allow anonymous publishing.":"Optional if the endpoint accepts unauthenticated requests.");
+  if (!connection.enabled) renderNotification(provider,"disabled");
+  else if (byId(provider+"-panel").hidden) renderNotification(provider,"idle");
 }
 
-async function loadNtfySettings() {
-  const generation=epoch, feedback=byId("ntfy-config-status");
-  byId("ntfy-fields").disabled=true;
+async function loadDeliverySettings(provider) {
+  const generation=epoch, feedback=byId(provider+"-config-status");
+  byId(provider+"-fields").disabled=true;
   feedback.textContent="";
   try {
-    const response=await request("ntfy/settings");
+    const response=await request(provider+"/settings");
     if (generation!==epoch) return;
     if (response.status===401) {loginView();return;}
     if (!response.ok) throw Error();
     const payload=await response.json();
     if (generation!==epoch) return;
-    populateNtfySettings(payload);
-    byId("ntfy-fields").disabled=false;
+    populateDeliverySettings(provider,payload);
+    byId(provider+"-fields").disabled=false;
   } catch {
-    if (generation===epoch) feedback.textContent="Could not load ntfy settings.";
+    if (generation===epoch) feedback.textContent="Could not load settings for "+deliveryNames[provider]+".";
   }
 }
 
-async function saveNtfySettings(event) {
+async function saveDeliverySettings(event,provider) {
   event.preventDefault();
   const generation=epoch, form=event.currentTarget, values=new FormData(form);
-  const feedback=byId("ntfy-config-status"), fields=byId("ntfy-fields");
+  const feedback=byId(provider+"-config-status"), fields=byId(provider+"-fields");
   const data=Object.fromEntries(values);
   data.enabled=String(values.has("enabled"));
   data.clear_token=String(values.has("clear_token"));
   fields.disabled=true;
   try {
-    const response=await request("ntfy/settings",data);
+    const response=await request(provider+"/settings",data);
     if (generation!==epoch) return;
     if (response.status===401) {loginView();return;}
     if (response.status===400) {
-      feedback.textContent="Check the HTTPS server URL, topic, priority, retries and token.";
+      feedback.textContent=provider==="ntfy"?"Check the HTTPS server URL, topic, priority, retries and token.":
+        "Check the endpoint URL, method, retries and token. Tokens require HTTPS.";
       return;
     }
     if (!response.ok) throw Error();
     const payload=await response.json();
     if (generation!==epoch) return;
-    populateNtfySettings(payload);
-    feedback.textContent=payload.connection.enabled?"ntfy connection saved.":"ntfy disabled.";
+    populateDeliverySettings(provider,payload);
+    feedback.textContent=provider==="ntfy"?(payload.connection.enabled?"ntfy connection saved.":"ntfy disabled."):
+      (payload.connection.enabled?"Custom API connection saved.":"Custom API disabled.");
   } catch {
-    if (generation===epoch) feedback.textContent="Could not save ntfy settings.";
+    if (generation===epoch) feedback.textContent="Could not save settings for "+deliveryNames[provider]+".";
   } finally {
     if (generation===epoch) fields.disabled=false;
   }
 }
 
-function renderNotification(state,batch) {
-  byId("ntfy-panel").hidden=state==="disabled"||!state;
-  byId("ntfy-test").disabled=byId("ntfy-test-alerts").disabled=sendingTest||state==="pending";
-  const status=byId("ntfy-status");
-  if (batch) {
+function renderNotification(provider,state,batch) {
+  const name=deliveryNames[provider];
+  byId(provider+"-panel").hidden=state==="disabled"||!state;
+  byId(provider+"-test").disabled=byId(provider+"-test-alerts").disabled=sendingTests.has(provider)||state==="pending";
+  const status=byId(provider+"-status");
+  if (batch?.total) {
     const count=batch.sent+" of "+batch.total+" test alerts";
-    status.textContent=batch.state==="pending"?"Sending test alerts · "+count+" accepted by ntfy…":
-      batch.state==="sent"?count+" accepted by ntfy.":count+" accepted by ntfy. Check the ntfy settings.";
+    const accepted=count+" accepted by "+name;
+    status.textContent=batch.state==="pending"?"Sending test alerts · "+accepted+"…":
+      batch.state==="sent"?accepted+".":accepted+". Check the destination settings.";
     return;
   }
-  status.textContent={idle:"Check delivery to the configured topic.",pending:"Sending…",
-    sent:"Test notification sent.",failed:"Delivery failed. Check the ntfy settings."}[state]||"";
+  status.textContent={idle:"Check delivery to "+name+".",pending:"Sending…",
+    sent:"Test notification sent.",failed:"Delivery failed. Check the destination settings."}[state]||"";
 }
 
-async function sendTest(batch=false) {
-  if (sendingTest) return;
+async function sendTest(provider,batch=false) {
+  if (sendingTests.has(provider)) return;
   const generation=epoch;
-  const feedback=byId("ntfy-feedback");
-  sendingTest=true;
-  byId("ntfy-test").disabled=byId("ntfy-test-alerts").disabled=true;
+  const feedback=byId(provider+"-feedback");
+  sendingTests.add(provider);
+  byId(provider+"-test").disabled=byId(provider+"-test-alerts").disabled=true;
   feedback.textContent="";
   let queued=false;
   try {
-    const result=await request(batch?"ntfy/test-alerts":"ntfy/test",{});
+    const result=await request(provider+(batch?"/test-alerts":"/test"),{});
     if (generation!==epoch) return;
     if (result.status===401) loginView();
     else if (result.status===202) {
       queued=true;
       const {total}=await result.json();
-      if (generation===epoch) renderNotification("pending",batch?{state:"pending",sent:0,total}:null);
+      if (generation===epoch) renderNotification(provider,"pending",batch?{state:"pending",sent:0,total}:null);
     }
     else if (result.status===429) feedback.textContent="Wait 30 seconds between tests.";
     else if (result.status===422) feedback.textContent="Enable at least one alert and save the rules first.";
@@ -1116,8 +1247,8 @@ async function sendTest(batch=false) {
   } catch {
     if (generation===epoch) feedback.textContent="Could not reach PiTakt.";
   } finally {
-    sendingTest=false;
-    if (!queued && generation===epoch) byId("ntfy-test").disabled=byId("ntfy-test-alerts").disabled=false;
+    sendingTests.delete(provider);
+    if (!queued && generation===epoch) byId(provider+"-test").disabled=byId(provider+"-test-alerts").disabled=false;
   }
 }
 
@@ -1141,9 +1272,10 @@ async function poll() {
     if (generation!==epoch) return;
     liveInterval=data.interval;
     byId("brand-version").textContent=data.version||"vXX.XX";
-    render({...data.data,alert_thresholds:data.alert_thresholds,package_updates:data.package_updates});
+    render({...data.data,alert_thresholds:data.alert_thresholds,alert_delivery:data.alert_delivery,package_updates:data.package_updates});
     byId("ntfy-test-alerts").hidden=data.ntfy_alert_test===undefined;
-    renderNotification(data.ntfy_test,data.ntfy_alert_test);
+    renderNotification("ntfy",data.ntfy_test,data.ntfy_alert_test);
+    renderNotification("webhook",data.webhook_test?.state,data.webhook_test);
     const age=Date.now()/1000-data.data.time;
     const status=byId("status");
     status.dataset.state=age>Math.max(10,liveInterval*3)?"stale":"live";
@@ -1178,7 +1310,10 @@ async function submit(event,path,id,done) {
       return;
     }
     const reply=await request(path,data);
-    if (reply.ok) {form.reset();done();}
+    if (reply.ok) {
+      if (path!=="login") form.reset();
+      done();
+    }
     else feedback.textContent=reply.status===429?"Try again in a few seconds.":"Check the credentials and try again.";
   } catch { feedback.textContent="Could not reach PiTakt."; }
   finally {button.disabled=false;}
@@ -1206,7 +1341,7 @@ byId("clear-history").addEventListener("click",async(event)=>{
   } finally {button.disabled=false;}
 });
 
-byId("login").addEventListener("submit",(event)=>submit(event,"login","login-status",poll));
+byId("login").addEventListener("submit",(event)=>submit(event,"login","login-status",()=>location.reload()));
 byId("password").addEventListener("submit",(event)=>submit(event,"password","password-status",loginView));
 byId("logout").addEventListener("click",async()=>{
   try {
@@ -1221,9 +1356,24 @@ byId("top-count").addEventListener("change",(event)=>{localStorage.setItem("pita
 byId("history-refresh").addEventListener("click",()=>scheduleHistory(true));
 byId("history-range").addEventListener("change",()=>scheduleHistory(true));
 byId("card-range").addEventListener("change",()=>{scheduleHistory(true);queueCharts();});
-byId("ntfy-test").addEventListener("click",()=>sendTest());
-byId("ntfy-test-alerts").addEventListener("click",()=>sendTest(true));
-byId("ntfy-settings").addEventListener("submit",saveNtfySettings);
+for (const provider of Object.keys(deliveryNames)) {
+  const tab=byId(provider+"-tab");
+  tab.addEventListener("click",()=>selectDelivery(provider));
+  tab.addEventListener("keydown",event=>{
+    if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+    event.preventDefault();
+    const destination=event.key==="Home"?"ntfy":event.key==="End"?"webhook":provider==="ntfy"?"webhook":"ntfy";
+    selectDelivery(destination,true);
+  });
+  byId(provider+"-test").addEventListener("click",()=>sendTest(provider));
+  byId(provider+"-test-alerts").addEventListener("click",()=>sendTest(provider,true));
+  byId(provider+"-settings").addEventListener("submit",event=>saveDeliverySettings(event,provider));
+}
+const android=/Android/i.test(navigator.userAgent);
+const appleMobile=/iPad|iPhone|iPod/i.test(navigator.userAgent)||
+  (navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+byId("store-google").hidden=appleMobile;
+byId("store-apple").hidden=android;
 byId("monitor-settings").addEventListener("submit",(event)=>saveSettings(event,false));
 byId("alert-settings").addEventListener("submit",(event)=>saveSettings(event,true));
 document.addEventListener("visibilitychange",()=>{

@@ -94,17 +94,27 @@ func TestLANAccessChecksSubnetAndHost(t *testing.T) {
 		want         int
 	}{
 		{"192.168.10.3:1234", "PI.local.:8765", 204},
+		{"192.168.10.3:1234", "PI.local.", 204},
 		{"192.168.10.3:1234", "192.168.10.2:8765", 204},
+		{"192.168.10.3:1234", "192.168.10.2", 204},
 		{"192.168.10.3:1234", "unknown.example:8765", 421},
+		{"192.168.10.3:1234", "unknown.example", 421},
 		{"192.168.10.3:1234", "pi.local:80", 421},
+		{"192.168.10.3:1234", "pi.local:", 421},
+		{"192.168.10.3:1234", "pi.local:8765:8765", 421},
+		{"192.168.10.3:1234", "", 421},
 		{"192.168.11.3:1234", "pi.local:8765", 403},
+		{"192.168.11.3:1234", "pi.local", 403},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request := httptest.NewRequest(http.MethodGet, "https://pi.local:8765/", nil)
 		request.Host, request.RemoteAddr = trial.host, trial.remote
 		reply := httptest.NewRecorder()
 		handler.ServeHTTP(reply, request)
 		if reply.Code != trial.want {
 			t.Errorf("%s to %s: got %d, want %d", trial.remote, trial.host, reply.Code, trial.want)
+		}
+		if trial.want == 421 && !strings.Contains(reply.Body.String(), "https://pi.local:8765/monitor") {
+			t.Errorf("missing canonical HTTPS address for %q", trial.host)
 		}
 	}
 	for _, invalid := range []settings{

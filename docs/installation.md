@@ -16,7 +16,8 @@ bash scripts/install.sh
 
 This installs PiTakt with pip, starts the user service, and prints the
 dashboard address and next steps. On a new profile, the installer proposes
-the current private IPv4 address and a hostname. Confirm them, change
+the current private IPv4 address and the hostname published by Avahi when
+available. Confirm them, change
 them, or enter `local` at the IPv4 prompt to keep PiTakt on loopback.
 Use `ip` at the hostname prompt to use the address alone. Choose an account
 name and a password of 12–256 bytes, or press Enter to generate a password.
@@ -96,7 +97,15 @@ already trusted channel.
    file. The menu names vary by manufacturer. [Google support](https://support.google.com/device-usage-study-help/answer/15713321?co=GENIE.Platform%3DAndroid&hl=en)
 3. Open the HTTPS address printed by the installer. Once the browser
    verifies the certificate, sign in. The HTTPS login offers **Keep me
-   signed in for 30 days**.
+   signed in**. PiTakt renews the browser cookie when you use it, and
+   the session has no fixed server-side expiration. Clearing site data
+   or signing out requires another login.
+
+Use the same HTTPS address each time so your browser or password manager
+recognizes PiTakt. An IP address and a DNS name can be separate password
+manager entries. If your manager supports multiple website addresses per
+entry, you can add both addresses to your existing PiTakt entry. A DHCP
+reservation keeps a bookmarked LAN IP stable.
 
 ## Service, updates and removal
 
@@ -133,9 +142,16 @@ for [ntfy](ntfy.md).
 
 ## Export or delete recorded history
 
+**History → CPU performance** shows CPU clock and recorded CPU
+temperature on the same timeline. Shaded bands indicate observed
+throttling, and dashed lines mark the observed start and stop. Clock
+speed uses the SQLite recording interval. Firmware status is sampled, so
+shorter events between observations may be missed.
+
 Use **History → Export JSON** to download the complete database of
 measurements, including previously watched services. The JSON contains separate
-`system`, `cores` and `services` tables. Timestamps are Unix seconds in UTC,
+`system`, `cores`, `cpu_frequency`, `throttling_events` and `services` tables.
+Timestamps are Unix seconds in UTC,
 and units are described in the export metadata. To analyze it in Excel,
 import it using Power Query and expand the table you want. Group service
 measurements by `unit`; the system table has one column per metric. Core

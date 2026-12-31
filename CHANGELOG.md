@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add ntfy app store links with offline QR codes and an independent custom JSON API destination for alerts.
+- Keep the latest recording status visible in the History footer while the charts scroll.
+- Compare CPU clock and temperature on a shared history timeline with observed throttling intervals.
+- Show free, used and total storage, zero upload and download rates, and configured alarm thresholds on the Monitor.
+- Keep process table headings and pagination visible while scrolling, and show service watch state with an offline glasses icon.
+- Accept the configured LAN host when a client omits the port and include the canonical address in HTTP 421 responses.
+- Use the hostname Avahi actually publishes as the interactive LAN setup suggestion.
 - Guide fresh installations through LAN and account setup.
 - Scope remembered sign-ins to the installation and allow account name changes.
 - Add recorded min/max ranges, complete JSON export and confirmed history deletion.
@@ -19,7 +26,7 @@
 - Send a clearly marked ntfy test notification for each enabled alert rule.
 - Support HTTPS on the native LAN listener with a user-supplied certificate.
 - Generate a local certificate during LAN setup, and show its fingerprint and download on the sign-in page.
-- Allow users to opt in to a persistent HTTPS sign-in that lasts up to 30 days.
+- Support password manager detection at sign-in and renew persistent HTTPS sign-ins without a fixed server-side expiration.
 - Draw a separate chart per CPU core and scale the vertical axes to the displayed values.
 - Show alert threshold units and reset individual rules to their defaults.
 - Allow direct dashboard access from the same private IPv4 subnet when a LAN address is configured.

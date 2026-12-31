@@ -19,6 +19,7 @@ type point struct {
 	values      [systemFieldCount]*float64
 	cores       []*float64
 	gpu, gram   *float64
+	frequency   *float64
 	services    map[string]serviceSample
 	logicalCPUs int
 }
@@ -31,6 +32,9 @@ type history struct {
 	recordGPU, recordGRAM      bool
 	interval, timeToKeep       time.Duration
 	pending                    []point
+	throttling                 []throttleEvent
+	lastThrottle               *bool
+	lastThrottleAt             time.Time
 	due, lastWrite, retryAfter time.Time
 }
 
@@ -76,21 +80,28 @@ func openHistory(c settings, dir string) (*history, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = initializePerformanceHistory(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &history{db: db, fields: c.History.Fields, cores: c.History.Cores, interval: time.Duration(c.History.Interval) * time.Second,
 		recordGPU: slices.Contains(c.History.Fields, "gpu"), recordGRAM: slices.Contains(c.History.Fields, "gram"),
-		timeToKeep: time.Duration(c.History.Days) * 24 * time.Hour, pending: make([]point, 0, 32)}, nil
+		timeToKeep: time.Duration(c.History.Days) * 24 * time.Hour, pending: make([]point, 0, 32),
+		throttling: make([]throttleEvent, 0, 32)}, nil
 }
 
 func (h *history) sample(r reading) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	active, available := r.body["throttle"].(bool)
+	h.observeThrottle(r.now, active, available)
 	if h.due.IsZero() || !r.now.Add(50*time.Millisecond).Before(h.due) {
 		if h.due.IsZero() {
 			h.due = r.now.Add(h.interval)
 		} else {
 			h.due = h.due.Add((max(0, r.now.Sub(h.due)/h.interval) + 1) * h.interval)
 		}
-		p := point{unix: r.now.Unix(), services: r.serviceSamples, logicalCPUs: max(1, len(r.cores))}
+		p := point{unix: r.now.Unix(), services: r.serviceSamples, logicalCPUs: max(1, len(r.cores)), frequency: r.frequencyMHz}
 		if h.cores {
 			p.cores = r.cores[:min(maxRecordedCores, len(r.cores))]
 		}
@@ -111,8 +122,9 @@ func (h *history) sample(r reading) {
 		}
 		h.pending = append(h.pending, p)
 	}
-	if len(h.pending) > 0 && !r.now.Before(h.retryAfter) &&
-		(h.lastWrite.IsZero() || len(h.pending) >= 5 || r.now.Sub(h.lastWrite) >= 5*time.Minute) {
+	buffered := len(h.pending) + len(h.throttling)
+	if buffered > 0 && !r.now.Before(h.retryAfter) &&
+		(h.lastWrite.IsZero() || buffered >= 5 || r.now.Sub(h.lastWrite) >= 5*time.Minute) {
 		if err := h.flushLocked(r.now); err != nil {
 			h.retryAfter = r.now.Add(time.Minute)
 		} else {
@@ -128,7 +140,7 @@ func (h *history) flush(now time.Time) error {
 }
 
 func (h *history) flushLocked(now time.Time) error {
-	if len(h.pending) == 0 {
+	if len(h.pending) == 0 && len(h.throttling) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -179,6 +191,11 @@ func (h *history) flushLocked(now time.Time) error {
 		if _, err = stmt.Exec(args...); err != nil {
 			return err
 		}
+		if p.frequency != nil {
+			if _, err = tx.Exec("INSERT OR REPLACE INTO cpu_frequency VALUES (?,?)", p.unix, p.frequency); err != nil {
+				return err
+			}
+		}
 		if len(p.cores) > 0 {
 			blob, marshalErr := json.Marshal(p.cores)
 			if marshalErr != nil {
@@ -221,11 +238,18 @@ func (h *history) flushLocked(now time.Time) error {
 			}
 		}
 	}
+	for _, event := range h.throttling {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO throttle_events VALUES (?,?)", event.unix, event.active); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	clear(h.pending)
 	h.pending = h.pending[:0]
+	clear(h.throttling)
+	h.throttling = h.throttling[:0]
 	return nil
 }
 
