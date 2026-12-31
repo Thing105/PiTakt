@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -23,6 +24,7 @@ type point struct {
 }
 
 type history struct {
+	mu                         sync.Mutex
 	db                         *sql.DB
 	fields                     []string
 	cores                      bool
@@ -80,6 +82,8 @@ func openHistory(c settings, dir string) (*history, error) {
 }
 
 func (h *history) sample(r reading) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.due.IsZero() || !r.now.Add(50*time.Millisecond).Before(h.due) {
 		if h.due.IsZero() {
 			h.due = r.now.Add(h.interval)
@@ -109,7 +113,7 @@ func (h *history) sample(r reading) {
 	}
 	if len(h.pending) > 0 && !r.now.Before(h.retryAfter) &&
 		(h.lastWrite.IsZero() || len(h.pending) >= 5 || r.now.Sub(h.lastWrite) >= 5*time.Minute) {
-		if err := h.flush(r.now); err != nil {
+		if err := h.flushLocked(r.now); err != nil {
 			h.retryAfter = r.now.Add(time.Minute)
 		} else {
 			h.lastWrite = r.now
@@ -118,6 +122,12 @@ func (h *history) sample(r reading) {
 }
 
 func (h *history) flush(now time.Time) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.flushLocked(now)
+}
+
+func (h *history) flushLocked(now time.Time) error {
 	if len(h.pending) == 0 {
 		return nil
 	}
@@ -128,9 +138,8 @@ func (h *history) flush(now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	tables := []string{"samples", "core_samples", "gpu_samples", "service_samples"}
 	prune := func(until int64) error {
-		for _, table := range tables {
+		for _, table := range sampleTables {
 			_, err := tx.Exec("DELETE FROM "+table+" WHERE ts IN (SELECT ts FROM "+table+" WHERE ts < ? ORDER BY ts LIMIT 4096)", until)
 			if err != nil {
 				return err
@@ -296,6 +305,11 @@ func (h *history) query(ctx context.Context, window string) (object, error) {
 	return object{"enabled": true, "fields": h.fields, "rows": rows, "start": start, "end": end, "bucket_seconds": width, "interval": int(h.interval / time.Second)}, nil
 }
 
+const normalizedServiceCPU = `MIN(100.0, s.cpu / COALESCE(1.0 * capacity.cores, (
+	SELECT CASE WHEN json_valid(CAST(c.readings AS TEXT))
+	THEN 1.0 * NULLIF(json_array_length(CAST(c.readings AS TEXT)), 0) END
+	FROM core_samples AS c WHERE c.ts = s.ts), ?))`
+
 func (h *history) queryServices(ctx context.Context, payload object, units []string, logicalCPUs int) (map[string][][]any, error) {
 	values := make(map[string][][]any, len(units))
 	if len(units) == 0 {
@@ -311,10 +325,7 @@ func (h *history) queryServices(ctx context.Context, payload object, units []str
 	}
 	args = append(args, start, width)
 	result, err := h.db.QueryContext(ctx, `SELECT s.unit, MAX(s.ts),
-		AVG(MIN(100.0, s.cpu / COALESCE(1.0 * capacity.cores, (
-			SELECT CASE WHEN json_valid(CAST(c.readings AS TEXT))
-				THEN 1.0 * NULLIF(json_array_length(CAST(c.readings AS TEXT)), 0) END
-			FROM core_samples AS c WHERE c.ts = s.ts), ?))),
+		AVG(`+normalizedServiceCPU+`),
 		AVG(s.ram), AVG(s.gpu), AVG(s.gram)
 		FROM service_samples AS s LEFT JOIN service_cpu_capacity AS capacity ON capacity.ts = s.ts
 		WHERE s.ts BETWEEN ? AND ? AND s.unit IN (`+strings.Join(marks, ",")+`)

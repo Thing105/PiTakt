@@ -25,6 +25,27 @@ enabled = false
 `
 
 func initialize(dir string, out io.Writer, lan settings) error {
+	return initializeAccount(dir, out, lan, setupAccount{username: "admin"})
+}
+
+type setupAccount struct{ username, password string }
+
+func hashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	hash, err := pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+	return hex.EncodeToString(salt) + "$" + hex.EncodeToString(hash), err
+}
+
+func initializeAccount(dir string, out io.Writer, lan settings, account setupAccount) error {
+	if !validUsername(account.username) {
+		return errors.New("username must be 1–64 letters, digits, dots, underscores or hyphens")
+	}
+	if account.password != "" && !validNewPassword(account.password) {
+		return errors.New("password must be between 12 and 256 bytes")
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -73,26 +94,32 @@ func initialize(dir string, out io.Writer, lan settings) error {
 		return err
 	}
 
-	random := make([]byte, 18)
-	salt := make([]byte, 16)
-	if _, err := rand.Read(random); err != nil {
-		return err
+	password := account.password
+	if password == "" {
+		random := make([]byte, 18)
+		if _, err := rand.Read(random); err != nil {
+			return err
+		}
+		password = base64.RawURLEncoding.EncodeToString(random)
 	}
-	if _, err := rand.Read(salt); err != nil {
-		return err
-	}
-	password := base64.RawURLEncoding.EncodeToString(random)
-	hash, err := pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+	hash, err := hashPassword(password)
 	if err != nil {
 		return err
 	}
-	auth := credentials{Username: "admin", Hash: hex.EncodeToString(salt) + "$" + hex.EncodeToString(hash)}
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	auth := credentials{Username: account.username, Hash: hash, InstallationID: hex.EncodeToString(id)}
 	if err := writeNew(secret, func(w io.Writer) error {
 		return toml.NewEncoder(w).Encode(auth)
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "PiTakt is ready. Save this password now.\n\nUsername: %s\nPassword: %s\n", auth.Username, password)
+	_, err = fmt.Fprintf(out, "PiTakt account created.\n\nUsername: %s\n", auth.Username)
+	if err == nil && account.password == "" {
+		_, err = fmt.Fprintf(out, "Generated password (save it now):\nPassword: %s\n", password)
+	}
 	if err == nil && fingerprint != "" {
 		_, err = fmt.Fprintf(out, "\nPublic LAN CA: %s\nSHA-256: %s\n", filepath.Join(dir, setupCACert), fingerprint)
 	}

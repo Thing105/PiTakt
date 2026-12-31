@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import struct
 import subprocess
 from pathlib import Path
@@ -13,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = "pitakt_native"
-VERSION = "0.3.0.dev13"
+VERSION = "0.3.0.dev14"
 PLATFORMS = {"amd64": ("linux_x86_64", 62), "arm64": ("linux_aarch64", 183)}
 ASSETS = ("index.html", "app.js", "app.css", "pitakt-icon.png")
 
@@ -53,7 +54,7 @@ def license_files(binary):
     return notices
 
 
-def build(binary, arch, directory, notices):
+def build(binary, arch, directory, notices, version=VERSION):
     platform, machine = PLATFORMS[arch]
     code = binary.read_bytes()
     if (
@@ -63,7 +64,7 @@ def build(binary, arch, directory, notices):
     ):
         raise ValueError(f"Expected a 64-bit little-endian Linux ELF binary for {arch}")
     tag = f"py3-none-{platform}"
-    info = f"{DIST}-{VERSION}.dist-info"
+    info = f"{DIST}-{version}.dist-info"
     license_headers = "".join(f"License-File: {name}\n" for name in notices)
     files = [
         (f"{DIST}/__init__.py", (ROOT / "native/launcher.py").read_bytes(), 0o644),
@@ -80,7 +81,7 @@ def build(binary, arch, directory, notices):
             f"{info}/METADATA",
             (
                 "Metadata-Version: 2.4\n"
-                f"Name: pitakt-native\nVersion: {VERSION}\n"
+                f"Name: pitakt-native\nVersion: {version}\n"
                 "Summary: Experimental compiled PiTakt Linux system monitor\n"
                 f"Requires-Python: >=3.9\n{license_headers}\n"
             ).encode(),
@@ -114,7 +115,7 @@ def build(binary, arch, directory, notices):
     files.append((f"{info}/RECORD", record.getvalue().encode(), 0o644))
 
     directory.mkdir(parents=True, exist_ok=True)
-    wheel = directory / f"{DIST}-{VERSION}-{tag}.whl"
+    wheel = directory / f"{DIST}-{version}-{tag}.whl"
     with ZipFile(wheel, "w") as archive:
         for path, data, mode in files:
             entry = ZipInfo(path)
@@ -129,9 +130,21 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--arch", choices=PLATFORMS, required=True)
     parser.add_argument("--output", type=Path, default=ROOT / ".native-build")
+    parser.add_argument(
+        "--release-tag", default="", help="Optional vMAJOR.MINOR.PATCH tag"
+    )
     args = parser.parse_args()
+    if args.release_tag and not re.fullmatch(
+        r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.release_tag
+    ):
+        parser.error("--release-tag must be vMAJOR.MINOR.PATCH")
     try:
-        print(build(args.binary, args.arch, args.output, license_files(args.binary)))
+        version = args.release_tag[1:] if args.release_tag else VERSION
+        print(
+            build(
+                args.binary, args.arch, args.output, license_files(args.binary), version
+            )
+        )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

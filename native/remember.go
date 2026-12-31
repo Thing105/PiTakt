@@ -30,6 +30,18 @@ func digest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (app *application) cookieScopeID() string {
+	if installationIDPattern.MatchString(app.auth.InstallationID) {
+		return app.auth.InstallationID
+	}
+	salt, _ := splitHash(app.auth.Hash)
+	return hex.EncodeToString(salt)
+}
+
+func (app *application) rememberedAccount() string {
+	return digest(app.auth.Username + "\x00" + app.auth.Hash + "\x00" + app.cookieScopeID())
+}
+
 func (app *application) loadRemembered() {
 	file, err := os.Open(filepath.Join(app.dir, rememberedFile))
 	if err != nil {
@@ -39,7 +51,7 @@ func (app *application) loadRemembered() {
 	var stored rememberedSessions
 	decoder := json.NewDecoder(io.LimitReader(file, 8192))
 	if decoder.Decode(&stored) != nil || len(stored.Sessions) > sessionLimit ||
-		stored.Account != digest(app.auth.Hash) {
+		stored.Account != app.rememberedAccount() {
 		return
 	}
 	now := time.Now()
@@ -53,7 +65,7 @@ func (app *application) loadRemembered() {
 }
 
 func (app *application) saveRemembered(next map[string]session) error {
-	stored := rememberedSessions{Account: digest(app.auth.Hash), Sessions: make(map[string]rememberedSession)}
+	stored := rememberedSessions{Account: app.rememberedAccount(), Sessions: make(map[string]rememberedSession)}
 	for id, entry := range next {
 		if entry.remembered {
 			stored.Sessions[id] = rememberedSession{Expiry: entry.expiry, TLS: entry.tls}

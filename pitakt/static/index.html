@@ -11,7 +11,7 @@
 <body>
   <div class="shell">
     <aside id="sidebar" class="sidebar" hidden>
-      <a href="/monitor" class="brand" data-view="monitor"><img class="brand-mark" src="/assets/pitakt-icon.png" alt="" width="42" height="42"><strong>PiTakt</strong></a>
+      <a href="/monitor" class="brand" data-view="monitor"><img class="brand-mark" src="/assets/pitakt-icon.png" alt="" width="42" height="42"><span><strong>PiTakt</strong><small id="brand-version">vXX.XX</small></span></a>
       <nav id="navigation" aria-label="Main navigation">
         <a href="/monitor" data-view="monitor"><span class="icon monitor" aria-hidden="true"></span>Monitor</a>
         <a href="/history" data-view="history"><span class="icon history" aria-hidden="true"></span>History</a>
@@ -19,7 +19,6 @@
         <a href="/alerts" data-view="alerts"><span class="icon alerts" aria-hidden="true"></span>Alerts</a>
         <a href="/settings" data-view="settings"><span class="icon settings" aria-hidden="true"></span>Settings</a>
       </nav>
-      <div class="sidebar-foot"><span class="signal" aria-hidden="true"></span>Local monitoring</div>
     </aside>
     <div class="surface">
       <header class="bar">
@@ -65,13 +64,13 @@
               </select></label>
             </div>
             <div class="cards" id="cards"></div>
-            <div class="split">
+            <div class="split system-panels">
               <section class="panel" id="core-panel"></section>
               <section class="panel"><h2><span class="icon monitor" aria-hidden="true"></span>System details</h2><dl id="details"></dl></section>
             </div>
             <div class="split network-services">
               <section class="panel" id="network" hidden><h2><span class="icon network" aria-hidden="true"></span>Network interfaces</h2><div id="interfaces"></div></section>
-              <section class="panel" id="services-panel" hidden>
+              <section class="panel" id="services-panel">
                 <div class="section-header"><h2><span class="icon services" aria-hidden="true"></span>Services</h2><a href="/processes" data-view="processes">Manage</a></div>
                 <div id="services"></div>
               </section>
@@ -83,21 +82,27 @@
                 <label>Show <select id="top-count"><option value="5">Top 5</option><option value="10">Top 10</option></select></label>
                 <a href="/processes" data-view="processes">All processes</a>
               </div>
-              <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory / TID</th></tr></thead><tbody id="tasks"></tbody></table></div>
+              <div class="table-wrap"><table class="process-table"><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory / TID</th></tr></thead><tbody id="tasks"></tbody></table></div>
             </section>
           </section>
           <section id="view-history" hidden>
             <section class="panel" id="history">
-              <div class="section-header"><h2><span class="icon history" aria-hidden="true"></span>Recorded history</h2><button type="button" id="history-refresh">Refresh</button></div>
-              <div class="history-controls" id="history-controls" hidden>
-                <label>Range <select id="history-range">
-                  <option value="1h">1 hour</option><option value="24h">24 hours</option>
-                  <option value="7d">7 days</option><option value="30d">30 days</option>
-                </select></label>
+              <div class="history-toolbar">
+                <h2><span class="icon history" aria-hidden="true"></span>Recorded history</h2>
+                <div class="history-controls">
+                  <label id="history-controls" hidden>Range <select id="history-range">
+                    <option value="1h">1 hour</option><option value="24h">24 hours</option>
+                    <option value="7d">7 days</option><option value="30d">30 days</option>
+                  </select></label>
+                  <button type="button" id="history-refresh">Refresh</button>
+                  <a class="button-link" href="/api/history/export" download>Export JSON</a>
+                </div>
+                <p id="history-status" class="meta history-status" role="status"></p>
               </div>
-              <p id="history-status" class="meta history-status" role="status"></p>
-              <div id="history-charts"></div>
-              <div id="service-history-charts"></div>
+              <div class="history-scroll" tabindex="0" role="region" aria-label="Recorded charts">
+                <div id="history-charts"></div>
+                <div id="service-history-charts"></div>
+              </div>
             </section>
           </section>
           <section id="view-processes" hidden>
@@ -106,7 +111,7 @@
               <p id="watch-status" class="meta" role="status"></p>
               <div class="process-controls"><label>Find a process <input id="process-search" type="search" maxlength="80" placeholder="Name or PID"></label>
                 <label>Sort by <select id="process-sort"><option value="cpu">CPU</option><option value="ram">Memory</option><option value="pid">PID</option></select></label></div>
-              <div class="table-wrap"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Service</th></tr></thead><tbody id="process-list"></tbody></table></div>
+              <div class="table-wrap"><table class="process-table"><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Service</th></tr></thead><tbody id="process-list"></tbody></table></div>
               <div class="pagination"><button id="prev-page" type="button">Previous</button><span id="process-page" class="meta"></span><button id="next-page" type="button">Next</button></div>
             </section>
           </section>
@@ -122,6 +127,9 @@
                   <label class="check"><input name="history_enabled" type="checkbox"> Save measurements to SQLite</label>
                   <label>Recorded sample interval <input name="history_interval" type="number" min="5" max="86400" required></label>
                   <label>Retention in days <input name="retention" type="number" min="1" max="365" required></label>
+                  <label>Monitor min/max range <select name="extrema_range">
+                    <option value="all">All recorded data</option><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
+                  </select></label>
                   <div class="metric-checks" id="recorded-fields" aria-label="Recorded metrics"></div>
                   <label class="check"><input name="record_cores" type="checkbox"> Record individual CPU cores</label>
                   <div class="metric-checks" aria-label="Monitor GPU panels">
@@ -143,11 +151,18 @@ systemctl --user start pitakt-native.service</code></pre>
             <section class="panel settings-panel">
               <h2>Account settings</h2>
               <form id="password">
+                <label>New username <input name="username" autocomplete="username" maxlength="64" pattern="[A-Za-z0-9_.\-]+" placeholder="Keep current username"></label>
                 <label>Current password<input name="current" type="password" autocomplete="current-password" required maxlength="256"></label>
-                <label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
-                <button class="primary">Change password</button>
+                <label>New password (at least 12 bytes)<input name="password" type="password" autocomplete="new-password" maxlength="256" placeholder="Keep current password"></label>
+                <button class="primary">Update account</button>
               </form>
               <p id="password-status" class="meta" role="status"></p>
+            </section>
+            <section class="panel settings-panel">
+              <h2>Delete recorded history</h2>
+              <p class="meta">Permanently remove stored system, CPU core and service measurements.</p>
+              <button type="button" class="danger" id="clear-history">Delete all history</button>
+              <p id="clear-history-status" class="meta" role="status"></p>
             </section>
           </section>
           <section id="view-alerts" hidden>
@@ -193,5 +208,6 @@ systemctl --user start pitakt-native.service</code></pre>
       </main>
     </div>
   </div>
+  <div id="process-name-tooltip" class="process-name-tooltip" role="tooltip" hidden></div>
 </body>
 </html>

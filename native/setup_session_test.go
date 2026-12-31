@@ -64,6 +64,7 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 	_, password, _ := strings.Cut(output.String(), "Password: ")
 	newApp := func() *application {
 		app := &application{c: c, auth: auth, dir: dir, sessions: make(map[string]session)}
+		app.cookieScope = "-" + app.cookieScopeID()
 		app.loadRemembered()
 		return app
 	}
@@ -94,6 +95,9 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 	if cookie.MaxAge != int(rememberLifetime.Seconds()) || !cookie.Secure || !cookie.HttpOnly {
 		t.Fatal("persistent cookie does not have the requested lifetime and security properties")
 	}
+	if cookie.Name != "__Host-"+cookieName+"-"+auth.InstallationID {
+		t.Fatal("cookie was not scoped to the installation")
+	}
 	stored, err := os.ReadFile(filepath.Join(dir, rememberedFile))
 	if err != nil || bytes.Contains(stored, []byte(cookie.Value)) {
 		t.Fatal("the session was not saved as a digest")
@@ -103,6 +107,12 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 	request.AddCookie(cookie)
 	if !newApp().authorize(httptest.NewRecorder(), request) {
 		t.Fatal("restart did not restore the HTTPS session")
+	}
+	fresh := newApp()
+	fresh.cookieScope = "-11111111111111111111111111111111"
+	stale := httptest.NewRecorder()
+	if fresh.authorize(stale, request) || stale.Code != 401 {
+		t.Fatal("another installation accepted the old cookie")
 	}
 	if w := send(newApp(), "/api/logout", map[string]string{}, true, cookie); w.Code != 200 {
 		t.Fatalf("logout returned %d", w.Code)
@@ -114,5 +124,44 @@ func TestRememberedLoginSurvivesRestartAndIsRevokedOnLogout(t *testing.T) {
 	response = send(newApp(), "/api/login", login, true, nil)
 	if response.Code != 200 || response.Result().Cookies()[0].MaxAge != 0 {
 		t.Fatal("unchecked sign-in did not issue a browser-session cookie")
+	}
+}
+
+func TestCustomSetupAndUsernameChange(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "profile")
+	var output bytes.Buffer
+	const password = "test password for account setup"
+	if err := initializeAccount(dir, &output, settings{}, setupAccount{"operator", password}); err != nil {
+		t.Fatal(err)
+	}
+	c, auth, err := loadSettings(dir)
+	if err != nil || auth.Username != "operator" || !matchesPassword(password, auth.Hash) ||
+		strings.Contains(output.String(), password) || !installationIDPattern.MatchString(auth.InstallationID) {
+		t.Fatal("custom account setup failed")
+	}
+	app := &application{c: c, auth: auth, dir: dir, sessions: make(map[string]session)}
+	app.cookieScope = "-" + app.cookieScopeID()
+	login := httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"username":"operator","password":"`+password+`","remember":"on"}`))
+	login.Header.Set("X-PiTakt", "1")
+	login.Header.Set("Content-Type", "application/json")
+	login.TLS = &tls.ConnectionState{}
+	w := httptest.NewRecorder()
+	app.handler().ServeHTTP(w, login)
+	if w.Code != 200 {
+		t.Fatalf("login returned %d", w.Code)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/password",
+		strings.NewReader(`{"username":"admin","current":"`+password+`"}`))
+	request.Header.Set("X-PiTakt", "1")
+	request.Header.Set("Content-Type", "application/json")
+	request.TLS = login.TLS
+	request.AddCookie(w.Result().Cookies()[0])
+	w = httptest.NewRecorder()
+	app.handler().ServeHTTP(w, request)
+	_, updated, err := loadSettings(dir)
+	if w.Code != 200 || err != nil || updated.Username != "admin" || updated.Hash != auth.Hash ||
+		updated.InstallationID != auth.InstallationID || app.authorize(httptest.NewRecorder(), request) {
+		t.Fatal("changing the username did not preserve the password and revoke the session")
 	}
 }

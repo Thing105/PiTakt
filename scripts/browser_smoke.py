@@ -145,7 +145,7 @@ def main():
                     print("Idle:", measure(process.pid), flush=True)
                 page.goto(url)
                 expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
-                page.get_by_label("Username").fill("operator")
+                page.get_by_label("Username", exact=True).fill("operator")
                 page.get_by_label("Password", exact=True).fill("example-smoke-password")
                 page.get_by_role("button", name="Sign in").click()
                 expect(
@@ -162,7 +162,10 @@ def main():
                     page.locator(".brand-mark").evaluate("(img) => img.naturalWidth")
                     == 128
                 )
-                expect(page.locator("#services-panel")).to_be_hidden()
+                expect(page.locator("#services-panel")).to_be_visible()
+                expect(page.locator("#services")).to_contain_text(
+                    "No watched services."
+                )
                 expect(
                     page.locator("#core-panel .core-meter").first.locator("span")
                 ).to_have_count(12)
@@ -220,7 +223,7 @@ def main():
                 if not args.quick:
                     print("Visible dashboard:", measure(process.pid), flush=True)
                 assert not any(
-                    "/api/history" in name
+                    "/api/history?" in name
                     for name in page.evaluate(
                         "performance.getEntriesByType('resource').map(e => e.name)"
                     )
@@ -244,9 +247,11 @@ def main():
                 expect(core_cards.first.locator(".chart-readout")).to_contain_text(
                     "Core 0 ·"
                 )
-                assert page.locator("#core-panel").evaluate(
-                    "(element) => element.clientWidth > element.parentElement.clientWidth * 0.95"
-                )
+                assert page.locator("#core-panel").evaluate("""element => {
+                    const cores = element.getBoundingClientRect();
+                    const details = element.nextElementSibling.getBoundingClientRect();
+                    return cores.right < details.left && cores.height === details.height;
+                }""")
                 cpu = page.get_by_role("img", name="CPU chart", exact=True)
                 cpu.focus()
                 cpu.press("ArrowRight")
@@ -266,6 +271,7 @@ def main():
                         data = response.json()
                         if data.get("rows"):
                             entry = data["rows"][0]
+                            entry["name"] = "Very long process name " * 8
                             entry["service"] = service
                             entry["watched"] = (
                                 service
@@ -287,6 +293,13 @@ def main():
                     expect(page.locator("#process-total")).to_contain_text("processes")
                     assert 0 < page.locator("#process-list tr").count() <= 25
                     expect(page.locator("#service-choice")).to_have_count(0)
+                    long_name = page.locator("#process-list .process-name").first
+                    long_name.click()
+                    expect(page.get_by_role("tooltip")).to_contain_text(
+                        "Very long process name"
+                    )
+                    page.keyboard.press("Escape")
+                    expect(page.get_by_role("tooltip")).to_be_hidden()
                     watch = page.locator("#process-list .watch-process").first
                     expect(watch).to_have_attribute("aria-pressed", "false")
                     watch.click()
@@ -310,6 +323,7 @@ def main():
                     services.fill(service)
                     page.get_by_label("Show GPU load").check()
                     page.get_by_label("Show graphics memory").check()
+                    page.get_by_label("Monitor min/max range").select_option("24h")
                     page.get_by_role("button", name="Save settings").click()
                     expect(page.locator("#settings-status")).to_contain_text(
                         "Settings saved"
@@ -375,6 +389,7 @@ def main():
                         )
                     ).to_be_visible()
                     cpu_history = page.locator(".history-card[data-metric=cpu]")
+                    expect(cpu_history.locator("h3 .icon.cpu")).to_be_visible()
                     expect(cpu_history).to_contain_text("Min 20.0%")
                     expect(cpu_history.locator("canvas")).to_have_attribute(
                         "data-test-axis-max", "80.0%"
@@ -439,7 +454,7 @@ def main():
                         ("7d", "7 days"),
                         ("30d", "30 days"),
                     ):
-                        page.get_by_label("Range").select_option(period)
+                        page.locator("#history-range").select_option(period)
                         expect(
                             page.get_by_role("img", name=f"Memory history over {label}")
                         ).to_be_visible()
@@ -494,6 +509,10 @@ def main():
                     expect(
                         page.get_by_role("img", name="Memory history over 30 days")
                     ).to_be_visible()
+                    charts = page.locator(".history-scroll")
+                    charts.evaluate("(element) => { element.scrollTop = 500; }")
+                    assert charts.evaluate("(element) => element.scrollTop") > 0
+                    expect(page.locator("#history-range")).to_be_in_viewport()
                 page.get_by_role("button", name="Open navigation").click()
                 page.get_by_role("link", name="Monitor", exact=True).click()
                 expect(page.locator("#module")).to_have_text("Monitor")

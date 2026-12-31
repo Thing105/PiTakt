@@ -15,15 +15,19 @@ bash scripts/install.sh
 ```
 
 This installs PiTakt with pip, starts the user service, and prints the
-dashboard address and next steps. Save the generated `admin` password
-somewhere private. The default local dashboard is
+dashboard address and next steps. On a new profile, the installer proposes
+the current private IPv4 address and a hostname. Confirm them, change
+them, or enter `local` at the IPv4 prompt to keep PiTakt on loopback.
+Use `ip` at the hostname prompt to use the address alone. Choose an account
+name and a password of 12–256 bytes, or press Enter to generate a password.
+Save a generated password somewhere private. The default local dashboard is
 [127.0.0.1:8765](http://127.0.0.1:8765/monitor).
 
-For a Pi reachable from a phone, pass its private IPv4 address and the DNS
-name that already resolves to it. The address example below is a placeholder.
+For unattended setup, pass `--non-interactive` and supply the LAN address
+and DNS name explicitly if needed. The address example below is a placeholder.
 
 ```sh
-bash scripts/install.sh --lan-host 192.168.1.20 --lan-name mypi.local
+bash scripts/install.sh --non-interactive --lan-host 192.168.1.20 --lan-name mypi.local
 ```
 
 The LAN setup page uses HTTP port 8765 and the HTTPS dashboard uses port
@@ -126,3 +130,22 @@ The installer names the service and profile after that instance.
 
 After signing in, use **Settings** for optional SQLite history and **Alerts**
 for [ntfy](ntfy.md).
+
+## Export or delete recorded history
+
+Use **History → Export JSON** to download the complete database of
+measurements, including previously watched services. The JSON contains separate
+`system`, `cores` and `services` tables. Timestamps are Unix seconds in UTC,
+and units are described in the export metadata. To analyze it in Excel,
+import it using Power Query and expand the table you want. Group service
+measurements by `unit`; the system table has one column per metric. Core
+readings are ordered by zero-based CPU index.
+
+Use **Settings → Monitor min/max range** to choose which recorded values
+appear under live measurements. Use **Delete all history** to empty every
+recording, including buffered points. New samples are recorded according
+to the current settings.
+
+If a new installation uses the same address, trust its new CA and sign in
+again. An HTTPS response with status 403 and a subnet message means the
+phone is reaching PiTakt from outside its configured IPv4 subnet.
