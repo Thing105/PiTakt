@@ -4,22 +4,13 @@
 | --- | --- | --- |
 | 0.1 | Live Linux metrics, top CPU and RAM processes, responsive dashboard, authentication | Validated metrics, authenticated local install, desktop and mobile smoke tests |
 | 0.2 | Optional SQLite recording, retention and graphs | Independent metric switches, bounded storage and recording-off tests |
-| 0.3 | ntfy rules and test notifications | Duration, hysteresis, cooldown, recovery, delivery failure and privacy checks |
-| 0.4 | systemd status, threads, native installer and profiling | Verified installs, service transitions and Raspberry Pi measurements |
-| 1.0 | Release preparation | Pi ARM64 and Linux AMD64 validation, security review, operating docs and owner approval |
+| 0.3 | Native installer, LAN HTTPS, SQLite charts, watched services and alert delivery | Pi ARM64 resource checks, release wheels, and verified installation and update instructions |
+| 0.4 | Broader Linux and Raspberry Pi compatibility | Install, upgrade and monitor on additional Pi models and native AMD64, and document supported GPU sensors |
+| 1.0 | Stable installation, upgrades and operation | Confirm the support matrix, review security and verify migrations, recovery and multi-day operation |
 
 The current Raspberry Pi performance gate is at most 20 MiB peak process RSS
 and 0 KiB observed process swap. Keep cold install and combined benchmarks
 separate from the multi-day soak. See the [measured workloads](docs/performance.md).
-
-Before the first release, repeat a clean install on the target Pi, then run
-the multi-day soak. Expand hardware coverage to more Raspberry Pi models
-and a non-WSL AMD64 system with compatible DRM counters. GPU telemetry for
-other drivers and the WSL DirectX bridge remains open.
-
-Run the extended Raspberry Pi soak test during preparation for the first
-release. Before then, use short isolated install, compatibility and resource
-tests so development can continue without changing the existing deployment.
 
 ## 0.1 implementation plan
 
@@ -47,3 +38,22 @@ History, alerts and advanced service integration follow as separate slices.
    Simulate metrics, outages and skipped samples in automated tests.
 3. Add optional process summaries with privacy checks and finish configuration
    documentation and combined resource testing.
+
+## 0.4 compatibility
+
+1. Validate the release installer and profile-preserving updates on additional
+   64-bit Raspberry Pi models and a non-WSL AMD64 Linux host.
+2. Verify per-core charts and watched-service behavior across more CPU and
+   systemd configurations. Check history when optional sensors are unavailable.
+3. Document which Linux DRM drivers expose usable GPU and graphics memory
+   data. Investigate WSL's GPU bridge separately.
+
+## 1.0 stable operation
+
+1. Publish the tested platform matrix and finish the security review of
+   sessions, LAN access, notification secrets and release assets.
+2. Verify clean installation, upgrades, failed-update recovery and migration of
+   older SQLite profiles across the supported platforms.
+3. Repeat multi-day runs and isolated load tests on representative hardware.
+   Verify boot-time startup, bounded retention, and alerts and recoveries
+   through network interruptions.

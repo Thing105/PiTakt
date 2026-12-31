@@ -14,11 +14,11 @@ The backend serves the plain HTML, CSS and JavaScript dashboard from
   start times distinguish reused process and thread IDs.
 - `native/history.go` batches optional SQLite recordings and bounds query size.
   CPU cores are selected separately from the other metrics.
-- `native/notify.go` evaluates threshold rules and queues optional ntfy alerts.
-  Network delivery runs independently of the sampler.
+- `native/notify.go` evaluates threshold rules and queues optional ntfy and
+  custom API alerts. Network delivery runs independently of the sampler.
 - The HTTP layer defaults to loopback. An optional private IPv4 LAN listener
-  can serve HTTPS. Normal sessions live in memory. An opt-in HTTPS session
-  stores its opaque token digest and expiry in the private profile.
+  can serve HTTPS. Normal sessions live in memory. An opt-in remembered
+  HTTPS session stores its opaque token digest in the private profile.
 - `scripts/install.sh` builds or installs the pip wheel and enables a systemd
   user service. The Python backend in `pitakt/` remains available for
   compatibility and tests.
@@ -27,3 +27,10 @@ See the [roadmap](../ROADMAP.md) and [performance measurements](performance.md).
 The Raspberry Pi acceptance target is 20 MiB peak process RSS and zero observed
 process swap under the documented combined workload. Measurements identify the
 host and workload.
+
+## Decision records
+
+- [Native runtime and installation](decisions/0002-native-runtime-and-installation.md)
+- [Local and LAN access](decisions/0003-local-and-lan-access.md)
+- [Bounded history and resource use](decisions/0004-bounded-history-and-resource-use.md)
+- [Service identity and alert delivery](decisions/0005-service-identity-and-alert-delivery.md)

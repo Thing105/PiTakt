@@ -28,16 +28,18 @@ offline installation and trusting HTTPS on iPhone or Android.
 
 ## Measured resource use
 
-On a **Raspberry Pi 4 Model B with 1 GiB RAM**, ARM64 Debian 13, with
-five-second sampling, one-minute SQLite history and seven watched services:
+Measured on a **Raspberry Pi 4 Model B with 1 GiB RAM**, running
+ARM64 Debian 13.
 
 | Workload | CPU (one core) | Peak process RSS | Process swap |
 | --- | ---: | ---: | ---: |
 | 120 seconds, no dashboard client | 0.53% | 14.70 MiB | 0 KiB |
-| 70 seconds, concurrent HTTPS, charts, JSON exports and synthetic alerts | 58.12% | 19.18 MiB | 0 KiB |
+| Five minutes, concurrent HTTPS, charts, JSON exports and synthetic alerts | 54.66% | 19.32 MiB | 0 KiB |
 
-The combined-load test used one-second sampling and five-second History
-recording. See the [benchmark methods and results](docs/performance.md).
+Standby used five-second sampling, one-minute SQLite recording and seven
+watched services. The combined workload used one-second sampling,
+five-second recording and 16 watched services. See the
+[benchmark methods and results](docs/performance.md).
 
 ## Hardware and development
 
